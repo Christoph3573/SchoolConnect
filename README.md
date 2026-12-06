@@ -118,7 +118,7 @@ MCP-Beispiel (`tools/call`):
 | Plugin | ID | Status | Funktionen |
 |---|---|---|---|
 | Lernplan Bayern (LehrplanPLUS) | `lernplan-bayern` | ✅ live (echter Web-Zugriff) | `search`, `details` |
-| Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan` |
+| Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
 
@@ -173,7 +173,15 @@ Schulkürzel im API-Pfad. Nach `auth` genügen:
 /tmp/schoolconnect tool schuelerportal stundenplan --tag mo
 /tmp/schoolconnect tool schuelerportal hausaufgaben
 /tmp/schoolconnect tool schuelerportal vertretungsplan --datum 2026-09-15
+/tmp/schoolconnect tool schuelerportal unterricht --datum 2026-09-15
+/tmp/schoolconnect tool schuelerportal termine --von 2026-09-14 --bis 2026-09-18
+/tmp/schoolconnect tool schuelerportal news --limit 5
+/tmp/schoolconnect tool schuelerportal chats
 ```
+
+Lesend, ohne Login: `schule` (Schuldaten; wird auch vor `auth` gebraucht).
+Alle Datenfunktionen reichen die Portal-Payloads unverändert durch (keine
+Feld-Umbenennung), damit neue Portal-Felder ohne Codeänderung sichtbar sind.
 
 ### mebis: ByCS-Lernplattform (Moodle)
 
