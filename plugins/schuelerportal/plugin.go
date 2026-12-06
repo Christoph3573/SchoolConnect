@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ func New(client *http.Client) *Plugin {
 func (p *Plugin) ID() string   { return "schuelerportal" }
 func (p *Plugin) Name() string { return "Schülerportal" }
 func (p *Plugin) Description() string {
-	return "Schülerportal (schule-infoportal.de): Login, Stundenplan, Hausaufgaben und Vertretungsplan."
+	return "Schülerportal (schule-infoportal.de): Login, Profil, Stundenplan, Vertretungsplan, Hausaufgaben, Unterricht, Termine/Leistungsnachweise/Absenzen, News, Screen-News, Ausweis, Nav-Flags, Schuldaten, Changelog und Chat (lesend)."
 }
 
 // AuthParams deklariert die Login-Credentials für die Runtime.
@@ -112,7 +113,7 @@ func (p *Plugin) EnvCredentials() map[string]string {
 // die Runtime aus dem Session-Store (einmal auth, überall angemeldet).
 
 func (p *Plugin) Functions() []domain.Function {
-	return []domain.Function{
+	fns := []domain.Function{
 		{
 			Name:        "profil",
 			Description: "Eigenes Schülerprofil laden (GET /<schule>/api/user). Prüft auch nur die Session.",
@@ -141,6 +142,19 @@ func (p *Plugin) Functions() []domain.Function {
 			Handler: p.vertretungsplan,
 		},
 	}
+	return slices.Concat(
+		fns,
+		p.termineFunctions(),
+		p.unterrichtFunctions(),
+		p.newsFunctions(),
+		p.screenNewsFunctions(),
+		p.ausweisFunctions(),
+		p.navFunctions(),
+		p.schuleFunctions(),
+		p.changelogFunctions(),
+		p.chatFunctions(),
+		p.hausaufgabenExtraFunctions(),
+	)
 }
 
 // --- Handler ---
