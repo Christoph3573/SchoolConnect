@@ -151,6 +151,14 @@ MCP-Beispiel (`tools/call`):
 
 Ein abgelaufener oder widerrufener Login ist kein manueller Sonderfall: Datenfunktionen starten automatisch einen neuen Device-Login (oder pollen einen laufenden) und geben den Login-Link als `401`-Meldung zurück. Nach der Browser-Bestätigung reicht derselbe Aufruf erneut – der Login wird dabei abgeschlossen. MAS rotiert Refresh-Tokens bei jedem Refresh; wird die Grant-Familie serverseitig widerrufen (z. B. durch Logout, ein anderes Gerät oder eine Richtlinie), ist eine erneute ByCS-SSO-Bestätigung nötig. Ein Passwort wird dafür nie gespeichert.
 
+### Session-Lebensdauer
+
+- **Access-Token:** ~180 s. Das Plugin refresht proaktiv mit 60 s Marge über den zentralen `tokenManager`; mautrix refresht nie selbst.
+- **Refresh-Token:** MAS rotiert bei jedem Refresh. Reuse wertet MAS als kompromittierte Session und widerruft die Grant-Familie. Deshalb läuft Refresh nur unter `flock(<tenant>/session.lock)` mit erneutem Lesen von `session.json`.
+- **Inaktivität:** MAS beendet offenbar inaktive Sessions. Beobachtet: 36 Minuten Dauerbetrieb mit 17 Rotationen und 0 Fehlern; nach ~34 Minuten Pause (Mac-Sleep) wurde der Refresh mit `invalid_grant` abgelehnt.
+- **Auto-Reauth:** Bei `invalid_grant`/`M_UNKNOWN_TOKEN` startet das Plugin automatisch einen neuen Device-Login (oder pollt ihn) und liefert den Link. Nach der Browser-Bestätigung reicht der nächste Datenaufruf.
+- **Keepalive:** `status` prüft die Session am Server (`checked: true`, `whoami`) und eignet sich als Keepalive. Ein periodischer `status`-Call (z. B. jede Minute) hält die Session auch bei Inaktivität am Leben.
+
 Anhänge (Dateien, Bilder, Videos, Audio) erscheinen in `messages` unter `file` (`name`, `mimetype`, `size`, `encrypted`). Herunterladen und bei E2EE entschlüsseln (SHA-256 wird geprüft, Dateien werden mit 0600 gespeichert):
 
 ```bash
