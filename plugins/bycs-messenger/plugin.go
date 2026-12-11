@@ -152,13 +152,36 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" &&
-		(s.RefreshToken != "" || s.ExpiresAt.IsZero() || time.Now().Before(s.ExpiresAt)) {
-		return map[string]any{
-			"authenticated": true,
-			"user_id":       s.UserID,
-			"device_id":     s.DeviceID,
-		}, nil
+	if s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" {
+		// Gespeicherte Session am Server prüfen (inkl. Token-Refresh), statt
+		// nur der lokalen Datei zu vertrauen.
+		ts, serr := p.ensureSession(ctx)
+		if serr != nil {
+			return nil, serr // lokaler Fehler (DB o.ä.): Tokens nicht verwerfen
+		}
+		ts.mu.Lock()
+		_, werr := ts.client.Whoami(ctx)
+		ts.mu.Unlock()
+		if werr == nil {
+			return map[string]any{
+				"authenticated": true,
+				"user_id":       s.UserID,
+				"device_id":     s.DeviceID,
+			}, nil
+		}
+		if !isAuthFailure(werr) {
+			return nil, matrixError(werr)
+		}
+		ts.mu.Lock()
+		ts.close()
+		ts.mu.Unlock()
+		// Session tot: Tokens verwerfen und neuen Device-Login starten.
+		p.dropSession(t)
+		s.AccessToken, s.RefreshToken, s.ExpiresAt = "", "", time.Time{}
+		s.Verified, s.BackupVersion = false, ""
+		if err := p.saveSession(t, s); err != nil {
+			return nil, err
+		}
 	}
 
 	masBase := p.masBase()
@@ -414,7 +437,17 @@ func (p *Plugin) rooms(ctx context.Context, _ map[string]string) (any, error) {
 	// so auf dem Server und gehen dem Crypto-Sync nicht verloren.
 	resp, err := ts.client.FullSyncRequest(ctx, mautrix.ReqSync{Timeout: 0, FilterID: roomsFilter})
 	if err != nil {
-		return nil, matrixError(err)
+		if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) {
+			return nil, matrixError(err)
+		}
+		// Fallback: joined_rooms + /state je Raum (parallel, ohne State-Store-Writes).
+		out, ferr := p.roomsViaState(ctx, ts)
+		if ferr != nil {
+			return nil, matrixError(ferr)
+		}
+		out["source"] = "state"
+		out["sync_error"] = truncateBody([]byte(err.Error()))
+		return out, nil
 	}
 	type roomInfo struct {
 		info   map[string]any
@@ -642,6 +675,53 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 	_ = p.saveSession(t, s)
 
 	return out, nil
+}
+
+// roomsViaState ist der Fallback für rooms: joined_rooms + GET /state je Raum,
+// begrenzt parallel und als Raw-Request (mautrix' State() würde komplette
+// Mitgliederlisten in den State-Store schreiben).
+// Muss mit gehaltenem ts.mu aufgerufen werden.
+func (p *Plugin) roomsViaState(ctx context.Context, ts *tenantSession) (map[string]any, error) {
+	joined, err := ts.client.JoinedRooms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]map[string]any, len(joined.JoinedRooms))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, roomID := range joined.JoinedRooms {
+		infos[i] = map[string]any{"id": roomID.String(), "name": "", "topic": "", "avatar_url": "", "encrypted": false}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var state []*event.Event
+			if _, err := ts.client.MakeRequest(ctx, http.MethodGet,
+				ts.client.BuildClientURL("v3", "rooms", roomID, "state"), nil, &state); err != nil {
+				infos[i]["error"] = truncateBody([]byte(err.Error()))
+				return
+			}
+			for _, evt := range state {
+				switch evt.Type.Type {
+				case event.StateRoomName.Type:
+					infos[i]["name"], _ = evt.Content.Raw["name"].(string)
+				case event.StateTopic.Type:
+					infos[i]["topic"], _ = evt.Content.Raw["topic"].(string)
+				case event.StateRoomAvatar.Type:
+					infos[i]["avatar_url"], _ = evt.Content.Raw["url"].(string)
+				case event.StateEncryption.Type:
+					infos[i]["encrypted"] = true
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	rooms := make([]any, len(infos))
+	for i, info := range infos {
+		rooms[i] = info
+	}
+	return map[string]any{"count": len(rooms), "rooms": rooms}, nil
 }
 
 // roomsFilter: nur Raum-Metadaten, keine Mitglieder, Presence, Account-Data

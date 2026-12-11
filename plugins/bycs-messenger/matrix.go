@@ -479,11 +479,26 @@ func matrixError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) {
+	if isAuthFailure(err) {
 		return coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
-			"session abgelaufen (erneut anmelden)")
+			"session abgelaufen oder widerrufen (bycs-messenger.auth erneut aufrufen): "+truncateBody([]byte(err.Error())))
 	}
-	return coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "matrix-anfrage fehlgeschlagen", err)
+	return coreerrors.Wrap(coreerrors.CodeUpstream, pluginID,
+		"matrix-anfrage fehlgeschlagen: "+truncateBody([]byte(err.Error())), err)
+}
+
+// isAuthFailure: Token vom Homeserver abgelehnt oder Refresh-Token ungültig
+// (nicht: Netzwerkfehler beim Refresh).
+func isAuthFailure(err error) bool {
+	if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) {
+		return true
+	}
+	if errors.Is(err, mautrix.ErrFailedToRefreshToken) {
+		msg := err.Error()
+		return errors.Is(err, mautrix.ErrNoRefreshToken) || strings.Contains(msg, "invalid_grant") ||
+			strings.Contains(msg, "invalid_token") || strings.Contains(msg, "invalid_client")
+	}
+	return false
 }
 
 func isBadRecoveryKey(err error) bool {
