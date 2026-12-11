@@ -49,9 +49,10 @@ func main() {
 			if cfg.RequireTenant {
 				rt.SetMultiTenant(true)
 			}
-			srv := rest.NewWithTenantPolicy(rt, log, cfg.RequireTenant, cfg.TenantSharedSecret)
+			srv := rest.NewWithTenantPolicy(rt, log, cfg.RequireTenant, cfg.TenantSharedSecret).
+				WithCORS(cfg.CORSOrigins)
 			addr := cfg.RestAddr
-			log.Info("REST listening", "addr", addr, "require_tenant", cfg.RequireTenant)
+			log.Info("REST listening", "addr", addr, "require_tenant", cfg.RequireTenant, "cors_origins", cfg.CORSOrigins)
 			fmt.Printf("REST: http://localhost%s/api  (z.B. /api/lernplan-bayern/search?query=Funktionen)\n", addr)
 			if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 				fmt.Fprintln(os.Stderr, "serve error:", err)

@@ -68,7 +68,7 @@ curl -H 'X-SC-Tenant: klasse-10b' -H "X-SC-Tenant-Sig: $SIG" localhost:8080/api/
 SC_TENANT=klasse-10b /tmp/schoolconnect mcp
 ```
 
-Env-Übersicht: `REST_ADDR` (Default `:8080`), `SCHOOLCONNECT_CONFIG_DIR` (Default `~/.config/schoolconnect`), `LOG_LEVEL`, `SC_TENANT` (CLI/MCP), `SC_REQUIRE_TENANT=true` (REST-Pflicht, Default `false`), `SC_TENANT_SHARED_SECRET` (HMAC, optional). ByCS Messenger zusätzlich: `MATRIX_HOMESERVER` (Default `https://matrix.messenger.bycs.de`), `MAS_BASE_URL` (Default `https://mas.messenger.bycs.de`), `BYCS_MESSENGER_SCOPE` (Default `openid email urn:matrix:client:api:*`; Device-Scope wird automatisch ergänzt, `profile` wird von MAS nicht unterstützt), `BYCS_MESSENGER_PICKLE_SECRET` (stabiler Crypto-Pickle-Key; sonst wird `<config>/bycs-messenger/pickle.key` erzeugt).
+Env-Übersicht: `REST_ADDR` (Default `:8080`), `SCHOOLCONNECT_CONFIG_DIR` (Default `~/.config/schoolconnect`), `LOG_LEVEL`, `SC_TENANT` (CLI/MCP), `SC_REQUIRE_TENANT=true` (REST-Pflicht, Default `false`), `SC_TENANT_SHARED_SECRET` (HMAC, optional), `SC_CORS_ORIGINS` (kommagetrennte Origins für Browser-Frontends, z.B. `http://localhost:5173`; `*` = alle; Default aus). ByCS Messenger zusätzlich: `MATRIX_HOMESERVER` (Default `https://matrix.messenger.bycs.de`), `MAS_BASE_URL` (Default `https://mas.messenger.bycs.de`), `BYCS_MESSENGER_SCOPE` (Default `openid email urn:matrix:client:api:*`; Device-Scope wird automatisch ergänzt, `profile` wird von MAS nicht unterstützt), `BYCS_MESSENGER_PICKLE_SECRET` (stabiler Crypto-Pickle-Key; sonst wird `<config>/bycs-messenger/pickle.key` erzeugt).
 
 ## Schnellstart
 
@@ -121,7 +121,7 @@ MCP-Beispiel (`tools/call`):
 | Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
-| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `rooms`, `messages`, `download`, `verify-recovery` |
+| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `folders`, `rooms`, `messages`, `receive`, `send`, `download`, `verify-recovery` |
 
 ## ByCS Messenger (Device-Code + Matrix E2EE)
 
@@ -153,6 +153,36 @@ Anhänge (Dateien, Bilder, Videos, Audio) erscheinen in `messages` unter `file` 
 Für REST/MCP liefert `download` mit `base64=true` den Inhalt als `content_base64`, statt auf der Server-Platte zu speichern.
 
 Danach liefert `messages` Klartext auch für den alten Verlauf: Fehlt für ein `m.room.encrypted`-Event der Raumschlüssel lokal, lädt das Plugin genau diese Session aus dem Key-Backup nach (`GET /room_keys/keys/{room}/{session}`), importiert sie und entschlüsselt erneut – wie der offizielle Web-Client. Ein Komplett-Import des Backups ist optional (`--full_import true`). Nicht entschlüsselbare Events tragen `decrypt_error`. Passphrase/Recovery-Key werden nie gespeichert.
+
+### Frontend-API: Ordnerstruktur, Empfangen, Senden
+
+Alle drei Funktionen stehen wie jede Funktion automatisch als REST-Endpunkt (`/api/bycs-messenger/<fn>`, Header `X-SC-Tenant`) und MCP-Tool bereit. Für Browser-Frontends auf einer anderen Origin `SC_CORS_ORIGINS` setzen.
+
+| Funktion | Zweck | Wichtige Parameter | Antwort |
+|---|---|---|---|
+| `folders` | Ordnerstruktur wie im Messenger: Spaces (Schule → Klasse/Kurs → Räume) als Baum, Räume ohne Space, Direktnachrichten, Favoriten, Niedrige Priorität, Einladungen | – | `{spaces[{id,kind,name,children[…]}], rooms[], direct[], favourites[], low_priority[], invites[]}`; Knoten mit `unread`, `highlights`, `last_activity`, `encrypted`, `joined` |
+| `receive` | Long-Poll auf neue Ereignisse (Nachrichten, Bearbeitungen, Reaktionen, Löschungen, Mitgliederwechsel), entschlüsselt | `since` (Cursor), `timeout` (ms, max 55000), `room_id` (optional) | `{next_batch, events[…], limited[{room_id,prev_batch}], invites[], left[]}` |
+| `send` | Text (optional `html`, `reply_to`) und/oder Datei senden; in E2EE-Räumen Megolm-verschlüsselt, Datei AES-verschlüsselt | `room_id`, `text`, `html`, `reply_to`, `datei` (Pfad) **oder** `datei_base64` + `dateiname`, `mimetype`, `txn_id` | `{room_id, encrypted, sent[{event_id, kind}]}` |
+
+Events haben in `messages` und `receive` dasselbe Format: `event_id`, `room_id`, `sender`, `timestamp`, `type`, `body`, `msgtype`, `decrypted`, optional `formatted_body`, `reply_to`, `edit_of`, `reaction_to`/`reaction`, `thread_root`, `redacts`, `membership`, `file`, `decrypt_error`.
+
+Typischer Frontend-Ablauf:
+
+```bash
+H='-H X-SC-Tenant:42 -H Content-Type:application/json'
+curl -s $H localhost:8080/api/bycs-messenger/folders                       # Sidebar
+curl -s $H 'localhost:8080/api/bycs-messenger/messages?room_id=!abc…'       # Verlauf öffnen
+curl -s $H localhost:8080/api/bycs-messenger/receive                        # → {next_batch:"s1…", initial:true}
+curl -s $H 'localhost:8080/api/bycs-messenger/receive?since=s1…'            # wartet ≤25 s → neue events + next_batch; Schleife
+curl -s $H -X POST localhost:8080/api/bycs-messenger/send \
+  -d '{"room_id":"!abc…","text":"Hallo","txn_id":"ui-123"}'
+curl -s $H -X POST localhost:8080/api/bycs-messenger/send \
+  -d '{"room_id":"!abc…","datei_base64":"JVBERi0…","dateiname":"Brief.pdf"}'
+```
+
+`next_batch` immer aus der letzten Antwort weiterreichen; pro Tenant sollte nur **eine** `receive`-Schleife laufen (der Server bestätigt mit jedem `since` die zugestellten Raumschlüssel). Bei `limited` lädt das Frontend die Lücke über `messages?from=<prev_batch>`. `txn_id` macht Wiederholungen nach Netzfehlern idempotent. Beim Senden in E2EE-Räumen wird die Megolm-Session automatisch rotiert, wenn jemand den Raum verlassen hat oder ein neues Gerät dazukam.
+
+CLI: `tool bycs-messenger send --tenant 42 --room_id '!abc…' --text 'Hallo' --datei ./Brief.pdf`.
 
 REST identisch: `POST /api/bycs-messenger/auth`, `POST /api/bycs-messenger/auth-poll`, `GET /api/bycs-messenger/rooms`, `GET /api/bycs-messenger/messages?room_id=…` — jeweils mit `X-SC-Tenant`-Header. Der Login fordert `urn:matrix:client:api:*` plus eine pro Login erzeugte `urn:matrix:client:device:<id>` an; ohne diese Scopes liefert MAS keinen als Matrix-Token nutzbaren Access-Token bzw. keine `device_id`.
 

@@ -79,7 +79,7 @@ func New(client *http.Client) *Plugin {
 func (p *Plugin) ID() string   { return pluginID }
 func (p *Plugin) Name() string { return "ByCS Messenger" }
 func (p *Plugin) Description() string {
-	return "ByCS Messenger (Matrix): Device-Code-Login, Räume, Nachrichten (E2EE) und Recovery-Verifizierung."
+	return "ByCS Messenger (Matrix): Device-Code-Login, Ordnerstruktur/Räume, Nachrichten lesen, empfangen und senden (E2EE), Anhänge, Recovery-Verifizierung."
 }
 
 // AuthParams bleibt leer: Device-Code-Login statt Passwort-Credentials.
@@ -138,6 +138,40 @@ func (p *Plugin) Functions() []domain.Function {
 				{Name: "base64", Description: "true = Inhalt als content_base64 zurückgeben statt zu speichern (für REST/MCP).", Default: "false"},
 			},
 			Handler: p.download,
+		},
+		{
+			Name: "send",
+			Description: "Nachricht senden: Text (optional HTML, Antwort auf ein Event) und/oder Datei. " +
+				"In verschlüsselten Räumen Ende-zu-Ende verschlüsselt (Text per Megolm, Datei per AES-256).",
+			Params: []domain.Param{
+				{Name: "room_id", Description: "Raum-ID (aus rooms/folders).", Required: true, Aliases: []string{"room", "raum"}},
+				{Name: "text", Description: "Nachrichtentext (Klartext).", Aliases: []string{"body", "message", "nachricht"}},
+				{Name: "html", Description: "Optional: formatierte Fassung des Textes als HTML (text bleibt Pflicht als Fallback)."},
+				{Name: "reply_to", Description: "Optional: Event-ID, auf die geantwortet wird."},
+				{Name: "datei", Description: "Optional: Pfad einer Datei zum Anhängen (CLI).", Aliases: []string{"file", "path"}},
+				{Name: "datei_base64", Description: "Optional: Dateiinhalt als Base64 (REST/MCP); dateiname ist dann Pflicht.", Aliases: []string{"file_base64"}},
+				{Name: "dateiname", Description: "Dateiname für datei_base64 (bzw. abweichender Name für datei).", Aliases: []string{"filename"}},
+				{Name: "mimetype", Description: "Optional: MIME-Typ der Datei (Default: aus Dateiendung/Inhalt)."},
+				{Name: "txn_id", Description: "Optional: Transaktions-ID für idempotente Wiederholungen (gleiche ID = keine Doppelnachricht)."},
+			},
+			Handler: p.send,
+		},
+		{
+			Name: "receive",
+			Description: "Neue Ereignisse empfangen (Long-Poll für Frontends): wartet bis timeout auf neue Nachrichten seit since " +
+				"und liefert sie entschlüsselt plus next_batch für den nächsten Aufruf. Ohne since: nur Start-Cursor.",
+			Params: []domain.Param{
+				{Name: "since", Description: "next_batch der vorherigen Antwort. Leer = aktuellen Cursor holen (keine Events).", Aliases: []string{"cursor", "next_batch"}},
+				{Name: "timeout", Description: "Maximale Wartezeit in Millisekunden (Default 25000, max. 55000; 0 = sofort).", Default: "25000"},
+				{Name: "room_id", Description: "Optional: nur Ereignisse dieses Raums liefern.", Aliases: []string{"room", "raum"}},
+			},
+			Handler: p.receive,
+		},
+		{
+			Name: "folders",
+			Description: "Ordnerstruktur wie im ByCS Messenger: Spaces (Schule → Klassen/Kurse) als Baum mit Räumen, " +
+				"Räume ohne Space, Direktnachrichten, Favoriten/Niedrige Priorität, ungelesene Zähler und Einladungen.",
+			Handler: p.folders,
 		},
 		{
 			Name: "verify-recovery",
@@ -606,36 +640,9 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	chunk := make([]any, 0, len(evts))
 	items := make([]map[string]any, len(evts))
 	for i, evt := range evts {
-		decrypted := resp.Chunk[i].Type == event.EventEncrypted && derrs[i] == nil
-		decryptErr := decryptErrorReason(derrs[i])
-		if evt.StateKey != nil {
+		item := eventItem(roomID, resp.Chunk[i], evt, derrs[i])
+		if item == nil {
 			continue
-		}
-		body, _ := evt.Content.Raw["body"].(string)
-		msgtype, _ := evt.Content.Raw["msgtype"].(string)
-		if evt.Type != event.EventMessage && evt.Type != event.EventSticker &&
-			evt.Type != event.EventEncrypted && body == "" {
-			continue
-		}
-		evtRoom := evt.RoomID.String()
-		if evtRoom == "" {
-			evtRoom = roomID
-		}
-		item := map[string]any{
-			"event_id":  evt.ID.String(),
-			"room_id":   evtRoom,
-			"sender":    evt.Sender.String(),
-			"timestamp": evt.Timestamp,
-			"type":      evt.Type.String(),
-			"msgtype":   msgtype,
-			"body":      body,
-			"decrypted": decrypted,
-		}
-		if decryptErr != "" {
-			item["decrypt_error"] = decryptErr
-		}
-		if mi, ok := extractMedia(evt); ok {
-			item["file"] = mi.describe()
 		}
 		items[i] = item
 		chunk = append(chunk, item)
