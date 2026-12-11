@@ -21,7 +21,8 @@ import (
 func TestEncryptedAttachmentDownload(t *testing.T) {
 	plain := []byte("%PDF-1.4 Elternbrief Klassenfahrt")
 	ef := attachment.NewEncryptedFile()
-	cipher := ef.Encrypt(plain)
+	cipher := append([]byte(nil), plain...)
+	ef.EncryptInPlace(cipher)
 
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

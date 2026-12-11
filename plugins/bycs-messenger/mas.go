@@ -29,13 +29,12 @@ var (
 // masDiscovery ist die relevante Teilmenge von
 // {MAS}/.well-known/openid-configuration.
 type masDiscovery struct {
-	Issuer                      string   `json:"issuer"`
-	AuthorizationEndpoint       string   `json:"authorization_endpoint"`
-	TokenEndpoint               string   `json:"token_endpoint"`
-	DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint"`
-	RegistrationEndpoint        string   `json:"registration_endpoint"`
-	RevocationEndpoint          string   `json:"revocation_endpoint"`
-	ScopesSupported             []string `json:"scopes_supported"`
+	Issuer                      string `json:"issuer"`
+	AuthorizationEndpoint       string `json:"authorization_endpoint"`
+	TokenEndpoint               string `json:"token_endpoint"`
+	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
+	RegistrationEndpoint        string `json:"registration_endpoint"`
+	RevocationEndpoint          string `json:"revocation_endpoint"`
 }
 
 // masClientRegistration ist die gecachte OAuth-Client-Registrierung
@@ -44,7 +43,6 @@ type masDiscovery struct {
 type masClientRegistration struct {
 	MasBase                     string `json:"mas_base"`
 	ClientID                    string `json:"client_id"`
-	ClientSecret                string `json:"client_secret,omitempty"`
 	Issuer                      string `json:"issuer,omitempty"`
 	RegistrationEndpoint        string `json:"registration_endpoint,omitempty"`
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint,omitempty"`
@@ -66,9 +64,7 @@ type masDeviceAuth struct {
 type masToken struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
-	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
-	Scope        string `json:"scope"`
 }
 
 // --- Env ---
@@ -190,17 +186,15 @@ func (p *Plugin) registration(ctx context.Context, base string, disc *masDiscove
 			fmt.Sprintf("client-registrierung fehlgeschlagen: HTTP %d %s", resp.StatusCode, truncateBody(rawResp)))
 	}
 	var out struct {
-		ClientID     string `json:"client_id"`
-		ClientSecret string `json:"client_secret"`
+		ClientID string `json:"client_id"`
 	}
 	if err := json.Unmarshal(rawResp, &out); err != nil || out.ClientID == "" {
 		return nil, coreerrors.New(coreerrors.CodeUpstream, pluginID,
 			"client-registrierung lieferte keine client_id")
 	}
 	reg := &masClientRegistration{
-		MasBase:      base,
-		ClientID:     out.ClientID,
-		ClientSecret: out.ClientSecret,
+		MasBase:  base,
+		ClientID: out.ClientID,
 	}
 	p.fillRegistrationEndpoints(reg, disc)
 	if err := p.saveRegistration(reg); err != nil {

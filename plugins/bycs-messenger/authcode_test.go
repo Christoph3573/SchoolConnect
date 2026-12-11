@@ -24,7 +24,7 @@ func TestParseAuthCodeRedirect(t *testing.T) {
 	if err != nil || code != "abc" || state != "xyz" || oauthErr != "" || desc != "" {
 		t.Fatalf("unexpected: code=%q state=%q err=%q desc=%q err=%v", code, state, oauthErr, desc, err)
 	}
-	code, state, oauthErr, desc, err = parseAuthCodeRedirect(
+	code, _, oauthErr, desc, err = parseAuthCodeRedirect(
 		"http://127.0.0.1:53682/callback?error=access_denied&error_description=nope", "")
 	if err != nil || code != "" || oauthErr != "access_denied" || desc != "nope" {
 		t.Fatalf("unexpected error redirect: code=%q oauthErr=%q desc=%q err=%v", code, oauthErr, desc, err)

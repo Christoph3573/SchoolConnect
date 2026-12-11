@@ -227,7 +227,8 @@ func (ts *tenantSession) uploadFile(ctx context.Context, f *upload, encrypted bo
 		return content, nil
 	}
 	ef := attachment.NewEncryptedFile()
-	ciphertext := ef.Encrypt(f.data)
+	ef.EncryptInPlace(f.data)
+	ciphertext := f.data
 	resp, err := ts.client.UploadBytes(ctx, ciphertext, "application/octet-stream")
 	if err != nil {
 		return nil, err

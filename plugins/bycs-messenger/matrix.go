@@ -43,15 +43,13 @@ type pendingAuth struct {
 	VerificationURIComplete string    `json:"verification_uri_complete,omitempty"`
 	ExpiresAt               time.Time `json:"expires_at"`
 	Interval                int       `json:"interval,omitempty"`
-	Scope                   string    `json:"scope,omitempty"`
 	DeviceID                string    `json:"device_id,omitempty"`
 
 	// Authorization Code + PKCE
-	Mode             string `json:"mode,omitempty"` // "authcode" (leer = device code)
-	CodeVerifier     string `json:"code_verifier,omitempty"`
-	State            string `json:"state,omitempty"`
-	RedirectURI      string `json:"redirect_uri,omitempty"`
-	AuthorizationURL string `json:"authorization_url,omitempty"`
+	Mode         string `json:"mode,omitempty"` // "authcode" (leer = device code)
+	CodeVerifier string `json:"code_verifier,omitempty"`
+	State        string `json:"state,omitempty"`
+	RedirectURI  string `json:"redirect_uri,omitempty"`
 }
 
 // storedSession ist der persistente Zustand eines Tenants

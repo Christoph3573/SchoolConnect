@@ -33,13 +33,9 @@ const (
 // Authorization Code + PKCE (eigene Datei, damit der Device-Code-Client
 // unverändert bleibt).
 type authCodeClient struct {
-	MasBase               string `json:"mas_base"`
-	ClientID              string `json:"client_id"`
-	RedirectURI           string `json:"redirect_uri"`
-	Issuer                string `json:"issuer,omitempty"`
-	AuthorizationEndpoint string `json:"authorization_endpoint,omitempty"`
-	TokenEndpoint         string `json:"token_endpoint,omitempty"`
-	RevocationEndpoint    string `json:"revocation_endpoint,omitempty"`
+	MasBase     string `json:"mas_base"`
+	ClientID    string `json:"client_id"`
+	RedirectURI string `json:"redirect_uri"`
 }
 
 func (p *Plugin) authCodeClientPath() string {
@@ -84,7 +80,7 @@ func (p *Plugin) registerAuthCodeClient(ctx context.Context, base string, disc *
 	p.regMu.Lock()
 	defer p.regMu.Unlock()
 
-	if c, err := p.loadAuthCodeClient(base, redirectURI); err == nil && c.ClientID != "" && c.TokenEndpoint != "" {
+	if c, err := p.loadAuthCodeClient(base, redirectURI); err == nil && c.ClientID != "" {
 		return c, nil
 	}
 	if disc.RegistrationEndpoint == "" {
@@ -127,13 +123,9 @@ func (p *Plugin) registerAuthCodeClient(ctx context.Context, base string, disc *
 			"client-registrierung (auth code) lieferte keine client_id")
 	}
 	c := &authCodeClient{
-		MasBase:               base,
-		ClientID:              out.ClientID,
-		RedirectURI:           redirectURI,
-		Issuer:                disc.Issuer,
-		AuthorizationEndpoint: disc.AuthorizationEndpoint,
-		TokenEndpoint:         disc.TokenEndpoint,
-		RevocationEndpoint:    disc.RevocationEndpoint,
+		MasBase:     base,
+		ClientID:    out.ClientID,
+		RedirectURI: redirectURI,
 	}
 	if err := p.saveAuthCodeClient(c); err != nil {
 		return nil, err
@@ -230,14 +222,12 @@ func (p *Plugin) authBrowser(ctx context.Context, args map[string]string) (any, 
 	authURL := strings.TrimRight(disc.AuthorizationEndpoint, "?") + "?" + q.Encode()
 
 	pending := &pendingAuth{
-		Mode:             "authcode",
-		CodeVerifier:     verifier,
-		State:            state,
-		RedirectURI:      redirectURI,
-		AuthorizationURL: authURL,
-		ExpiresAt:        time.Now().Add(authCodePendingTTL),
-		Scope:            scope,
-		DeviceID:         deviceID,
+		Mode:         "authcode",
+		CodeVerifier: verifier,
+		State:        state,
+		RedirectURI:  redirectURI,
+		ExpiresAt:    time.Now().Add(authCodePendingTTL),
+		DeviceID:     deviceID,
 	}
 	if _, err := p.updateSession(ctx, t, func(cur *storedSession) error {
 		cur.Pending = pending
@@ -311,7 +301,7 @@ func waitForLoopbackCallback(ctx context.Context, redirectURI string, expiresAt 
 		default:
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<!doctype html><meta charset=utf-8><title>SchoolConnect</title><p>Login abgeschlossen. Du kannst dieses Fenster schließen.</p>"))
+		_, _ = w.Write([]byte("<!doctype html><meta charset=utf-8><title>SchoolConnect</title><p>Callback empfangen. Du kannst dieses Fenster schließen.</p>"))
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	wait := time.Until(expiresAt)

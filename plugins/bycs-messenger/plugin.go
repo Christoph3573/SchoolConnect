@@ -83,10 +83,10 @@ func New(client *http.Client) *Plugin {
 func (p *Plugin) ID() string   { return pluginID }
 func (p *Plugin) Name() string { return "ByCS Messenger" }
 func (p *Plugin) Description() string {
-	return "ByCS Messenger (Matrix): Device-Code-Login, Ordnerstruktur/Räume, Nachrichten lesen, empfangen und senden (E2EE), Anhänge, Recovery-Verifizierung."
+	return "ByCS Messenger (Matrix): Authorization Code + PKCE (Device-Code-Fallback), Ordnerstruktur/Räume, Nachrichten lesen, empfangen und senden (E2EE), Anhänge, Recovery-Verifizierung."
 }
 
-// AuthParams bleibt leer: Device-Code-Login statt Passwort-Credentials.
+// AuthParams bleibt leer: Authorization Code + PKCE bzw. Device-Code statt Passwort-Credentials.
 // Die Runtime generiert dadurch keine auth/logout-Funktionen; beide sind
 // unten als normale Plugin-Funktionen definiert.
 func (p *Plugin) AuthParams() []domain.Param { return nil }
@@ -214,7 +214,7 @@ func (p *Plugin) Functions() []domain.Function {
 
 // --- Handler ---
 
-// auth startet den Device-Code-Flow (oder meldet eine bestehende Session).
+// auth startet den Device-Code-Flow (Fallback) oder meldet eine bestehende Session.
 func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 	t, err := requireTenant(ctx)
 	if err != nil {
@@ -293,7 +293,6 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 		VerificationURIComplete: dev.VerificationURIComplete,
 		ExpiresAt:               time.Now().Add(time.Duration(dev.ExpiresIn) * time.Second),
 		Interval:                dev.Interval,
-		Scope:                   scope,
 		DeviceID:                deviceID,
 	}
 	if _, err := p.updateSession(ctx, t, func(cur *storedSession) error {
@@ -511,7 +510,7 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 	}, nil
 }
 
-// status meldet Login- und Verifikationsstatus (ohne Netzwerkzugriff).
+// status meldet Login- und Verifikationsstatus und prüft die Session am Server.
 func (p *Plugin) status(ctx context.Context, _ map[string]string) (any, error) {
 	t, err := requireTenant(ctx)
 	if err != nil {
