@@ -120,7 +120,7 @@ func (p *Plugin) discover(ctx context.Context, base string) (*masDiscovery, erro
 	req.Header.Set("User-Agent", "SchoolConnect/1.0")
 	resp, err := p.hc.Do(req)
 	if err != nil {
-		return nil, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "MAS nicht erreichbar", err)
+		return nil, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "MAS nicht erreichbar: "+netErrorDetail(err), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -349,7 +349,7 @@ func (p *Plugin) postForm(ctx context.Context, endpoint string, form url.Values)
 	req.Header.Set("User-Agent", "SchoolConnect/1.0")
 	resp, err := p.hc.Do(req)
 	if err != nil {
-		return nil, 0, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "MAS nicht erreichbar", err)
+		return nil, 0, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "MAS nicht erreichbar: "+netErrorDetail(err), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -435,4 +435,19 @@ func truncateBody(raw []byte) string {
 		return s[:300] + "…"
 	}
 	return s
+}
+
+// netErrorDetail macht Transportfehler (DNS, TLS/CA, Proxy, Timeout)
+// diagnostizierbar. url.Error enthält nur Methode + URL, nie den Body.
+func netErrorDetail(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "x509:") || strings.Contains(msg, "certificate"):
+		msg += " (CA-Zertifikate fehlen? z.B. apk add ca-certificates bzw. SSL_CERT_FILE setzen)"
+	case strings.Contains(msg, "no such host") || strings.Contains(msg, "server misbehaving"):
+		msg += " (DNS-Auflösung fehlgeschlagen)"
+	case strings.Contains(msg, "proxyconnect"):
+		msg += " (Proxy-Einstellungen HTTPS_PROXY prüfen)"
+	}
+	return truncateBody([]byte(msg))
 }
