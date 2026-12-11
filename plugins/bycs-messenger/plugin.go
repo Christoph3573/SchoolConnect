@@ -60,6 +60,10 @@ type Plugin struct {
 
 	lockMu sync.Mutex
 	locks  map[string]*sync.Mutex // prozesslokale Session-Sperre je Tenant (+ flock)
+
+	// reauthMu serialisiert automatische Re-Logins, damit parallele Requests
+	// nicht mehrere Device-Codes gleichzeitig erzeugen/pollen.
+	reauthMu sync.Mutex
 }
 
 // New erzeugt das Plugin. Der Core-Client liefert Timeout/Transport; die
@@ -101,6 +105,27 @@ func (p *Plugin) Functions() []domain.Function {
 			Name:        "auth-poll",
 			Description: "Pending Device-Login abfragen. Solange offen: {pending:true}; nach Bestätigung {authenticated:true,user_id,device_id}.",
 			Handler:     p.authPoll,
+		},
+		{
+			Name:        "auth-browser",
+			Description: "Authorization Code + PKCE starten (bevorzugt, wie der offizielle Client). Liefert authorization_url zum Öffnen im Browser.",
+			Params: []domain.Param{
+				{Name: "redirect_uri", Description: "Loopback-Redirect-URI (Default " + defaultAuthCodeRedirect + ").", Aliases: []string{"redirect"}},
+				{Name: "force", Description: "true = neuen Login starten, auch wenn bereits Tokens vorhanden sind.", Default: "false"},
+				{Name: "wait", Description: "true = lokalen Loopback-Listener starten und auf den Browser-Callback warten (CLI auf demselben Rechner).", Default: "false"},
+				{Name: "open_browser", Description: "true = Login-URL automatisch im Standardbrowser öffnen (nur mit wait=true).", Default: "true"},
+			},
+			Handler: p.authBrowser,
+		},
+		{
+			Name:        "auth-browser-complete",
+			Description: "Authorization Code + PKCE abschließen: komplette Redirect-URL aus der Browser-Adresszeile (oder code + state) übergeben.",
+			Params: []domain.Param{
+				{Name: "redirect_url", Description: "Komplette Redirect-URL aus dem Browser (enthält code und state).", Aliases: []string{"url", "callback"}},
+				{Name: "code", Description: "Alternativ der reine authorization code (dann state separat angeben)."},
+				{Name: "state", Description: "State-Wert aus auth-browser (nur nötig, wenn nur code übergeben wird)."},
+			},
+			Handler: p.authBrowserComplete,
 		},
 		{
 			Name:        "status",
@@ -199,6 +224,11 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Laufenden Device-Login wiederverwenden, statt bei jedem Aufruf einen
+	// neuen Code zu erzeugen.
+	if s.AccessToken == "" && s.Pending != nil && time.Now().Before(s.Pending.ExpiresAt) {
+		return pendingResponse(s.Pending), nil
+	}
 	if s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" {
 		// Gespeicherte Session am Server prüfen (inkl. Token-Refresh), statt
 		// nur der lokalen Datei zu vertrauen.
@@ -275,6 +305,13 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 	}); err != nil {
 		return nil, err
 	}
+	return pendingResponse(pending), nil
+}
+
+func pendingResponse(pending *pendingAuth) map[string]any {
+	if pending == nil {
+		return map[string]any{"pending": true}
+	}
 	return map[string]any{
 		"pending":                   true,
 		"user_code":                 pending.UserCode,
@@ -282,7 +319,77 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 		"verification_uri_complete": pending.VerificationURIComplete,
 		"expires_at":                pending.ExpiresAt.Format(timeFormat),
 		"interval":                  pending.Interval,
-	}, nil
+	}
+}
+
+// loginPendingError liefert einen Fehler, der den User direkt zum Login-Link
+// führt. Der nächste Datenaufruf pollt den Device-Code automatisch und läuft
+// nach der Freigabe ohne separates auth-poll weiter.
+func loginPendingError(info map[string]any) error {
+	link, _ := info["verification_uri_complete"].(string)
+	if link == "" {
+		link, _ = info["verification_uri"].(string)
+	}
+	code, _ := info["user_code"].(string)
+	msg := "login erforderlich"
+	if link != "" {
+		msg += ": " + link
+	}
+	if code != "" {
+		msg += " (code " + code + ")"
+	}
+	msg += " - im browser bestätigen, der nächste aufruf schließt den login automatisch ab"
+	return coreerrors.New(coreerrors.CodeUnauthorized, pluginID, msg)
+}
+
+// reauth startet bei Bedarf einen neuen Device-Login oder schließt einen
+// laufenden ab. Es gibt nil zurück, wenn danach Tokens vorliegen.
+func (p *Plugin) reauth(ctx context.Context, _ error) error {
+	t, err := requireTenant(ctx)
+	if err != nil {
+		return err
+	}
+	p.reauthMu.Lock()
+	defer p.reauthMu.Unlock()
+
+	s, err := p.readSession(t)
+	if err != nil {
+		return err
+	}
+	if s.Pending != nil && time.Now().Before(s.Pending.ExpiresAt) {
+		res, perr := p.authPoll(ctx, nil)
+		if perr == nil {
+			if m, ok := res.(map[string]any); ok {
+				if authed, _ := m["authenticated"].(bool); authed {
+					return nil
+				}
+				return loginPendingError(m)
+			}
+			return loginPendingError(nil)
+		}
+		// Abgelaufen/abgelehnt: neuen Login starten. Netzwerkfehler dagegen
+		// unverändert zurückgeben.
+		if !isUnauthorized(perr) {
+			return perr
+		}
+	}
+
+	res, aerr := p.auth(ctx, nil)
+	if aerr != nil {
+		return aerr
+	}
+	if m, ok := res.(map[string]any); ok {
+		if authed, _ := m["authenticated"].(bool); authed {
+			return nil
+		}
+		return loginPendingError(m)
+	}
+	return loginPendingError(nil)
+}
+
+func isUnauthorized(err error) bool {
+	var ce *coreerrors.Error
+	return errors.As(err, &ce) && ce.Code == coreerrors.CodeUnauthorized
 }
 
 // authPoll fragt den Token-Endpunkt ab und schließt den Login ab.
@@ -329,7 +436,7 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 	tok, err := p.pollDevice(ctx, disc, clientID, s.Pending.DeviceCode)
 	switch {
 	case errors.Is(err, errPending), errors.Is(err, errSlowDown):
-		return map[string]any{"pending": true}, nil
+		return pendingResponse(s.Pending), nil
 	case errors.Is(err, errExpired), errors.Is(err, errSessionRevoked):
 		_, _ = p.updateSession(ctx, t, func(cur *storedSession) error { cur.Pending = nil; return nil })
 		return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
@@ -505,7 +612,7 @@ func (p *Plugin) rooms(ctx context.Context, _ map[string]string) (any, error) {
 	if _, err := requireTenant(ctx); err != nil {
 		return nil, err
 	}
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -523,12 +630,12 @@ func (p *Plugin) rooms(ctx context.Context, _ map[string]string) (any, error) {
 	resp, err := ts.client.FullSyncRequest(ctx, mautrix.ReqSync{Timeout: 0, FilterID: roomsFilter})
 	if err != nil {
 		if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) {
-			return nil, matrixError(err)
+			return nil, p.matrixErrorAuto(ctx, err)
 		}
 		// Fallback: joined_rooms + /state je Raum (parallel, ohne State-Store-Writes).
 		out, ferr := p.roomsViaState(ctx, ts)
 		if ferr != nil {
-			return nil, matrixError(ferr)
+			return nil, p.matrixErrorAuto(ctx, ferr)
 		}
 		out["source"] = "state"
 		out["sync_error"] = truncateBody([]byte(err.Error()))
@@ -609,7 +716,7 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 		}
 		limit = min(n, 500)
 	}
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -633,7 +740,7 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	resp, err := ts.client.Messages(ctx, id.RoomID(roomID), strings.TrimSpace(args["from"]), "",
 		mautrix.DirectionBackward, filter, limit)
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 
 	evts, derrs := ts.decryptEvents(ctx, id.RoomID(roomID), resp.Chunk)
@@ -675,7 +782,7 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 	}
 	fullImport, _ := strconv.ParseBool(strings.TrimSpace(args["full_import"]))
 
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}

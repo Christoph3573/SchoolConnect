@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -185,3 +186,43 @@ func TestAuthTransportRetriesOnceOn401(t *testing.T) {
 }
 
 func tenantCtx(t string) context.Context { return tenant.WithTenant(context.Background(), t) }
+
+func TestAuthReusesPendingDeviceLogin(t *testing.T) {
+	t.Setenv("SCHOOLCONNECT_CONFIG_DIR", t.TempDir())
+	p := New(nil)
+	pending := &pendingAuth{
+		DeviceCode:              "dc",
+		UserCode:                "ABCD-EFGH",
+		VerificationURI:         "https://mas.example/device",
+		VerificationURIComplete: "https://mas.example/link?code=dc",
+		ExpiresAt:               time.Now().Add(5 * time.Minute),
+		Interval:                5,
+	}
+	if _, err := p.updateSession(context.Background(), "42", func(s *storedSession) error {
+		s.Pending = pending
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.auth(tenantCtx("42"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := out.(map[string]any)
+	if !ok {
+		t.Fatalf("unerwartete Antwort: %T", out)
+	}
+	if m["user_code"] != "ABCD-EFGH" || m["verification_uri_complete"] != "https://mas.example/link?code=dc" {
+		t.Fatalf("pending login wurde nicht wiederverwendet: %v", m)
+	}
+}
+
+func TestLoginPendingErrorContainsLink(t *testing.T) {
+	err := loginPendingError(map[string]any{
+		"verification_uri_complete": "https://mas.example/link?code=dc",
+		"user_code":                 "ABCD-EFGH",
+	})
+	if !isUnauthorized(err) || !strings.Contains(err.Error(), "https://mas.example/link?code=dc") {
+		t.Fatalf("unerwarteter Fehler: %v", err)
+	}
+}

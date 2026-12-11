@@ -121,16 +121,24 @@ MCP-Beispiel (`tools/call`):
 | Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
-| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `folders`, `rooms`, `messages`, `receive`, `send`, `download`, `verify-recovery` |
+| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Authorization Code + PKCE: `auth-browser`; Device-Code-Fallback: `auth`/`auth-poll`) | `auth-browser`, `auth-browser-complete`, `auth`, `auth-poll`, `status`, `logout`, `folders`, `rooms`, `messages`, `receive`, `send`, `download`, `verify-recovery` |
 
 ## ByCS Messenger (Device-Code + Matrix E2EE)
 
-`bycs-messenger` hat **kein** Passwort-Login: `auth` startet einen OAuth-Device-Code-Flow gegen MAS, `auth-poll` fragt den Token-Endpunkt ab. Der Tenant ist Pflicht (REST: `X-SC-Tenant`, z.B. die JWT-`user_id`); ohne Tenant antworten alle Funktionen mit `401 tenant_required`. Tokens, Crypto-DB und der gecachte OAuth-Client liegen unter `<config>/bycs-messenger/<tenant>/` bzw. `<config>/bycs-messenger/mas-client.json` (Verzeichnis 0700, Dateien 0600).
+`bycs-messenger` hat **kein** Passwort-Login. Bevorzugt ist **Authorization Code + PKCE** wie beim offiziellen Client; der Device-Code-Flow bleibt als Fallback für headless/remote. Der Tenant ist Pflicht (REST: `X-SC-Tenant`, z.B. die JWT-`user_id`); ohne Tenant antworten alle Funktionen mit `401 tenant_required`. Tokens, Crypto-DB und die gecachten OAuth-Clients liegen unter `<config>/bycs-messenger/<tenant>/` bzw. `<config>/bycs-messenger/mas-client*.json` (Verzeichnis 0700, Dateien 0600).
 
 ```bash
-# Login starten (liefert user_code + verification_uri_complete):
+# Bevorzugt, lokal: startet einen Loopback-Listener, öffnet den Browser und
+# tauscht den Code automatisch. Danach ist die Session gespeichert.
+/tmp/schoolconnect tool bycs-messenger auth-browser --tenant 42 --wait true
+
+# Ohne Listener / auf einem anderen Rechner: URL ausgeben, im Browser öffnen,
+# die komplette Redirect-URL (auch wenn die Seite nicht lädt) zurückgeben:
+/tmp/schoolconnect tool bycs-messenger auth-browser --tenant 42
+/tmp/schoolconnect tool bycs-messenger auth-browser-complete --tenant 42   --redirect_url 'http://127.0.0.1:53682/callback?code=…&state=…'
+
+# Fallback für headless/remote (Device Code):
 /tmp/schoolconnect tool bycs-messenger auth --tenant 42
-# Nach Bestätigung im Browser pollen:
 /tmp/schoolconnect tool bycs-messenger auth-poll --tenant 42
 # Räume/Verlauf:
 /tmp/schoolconnect tool bycs-messenger rooms --tenant 42
@@ -140,6 +148,8 @@ MCP-Beispiel (`tools/call`):
 # den Key-Backup-Schlüssel (verschlüsselt mit dem Pickle-Key) im Crypto-Store:
 /tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'wort1 wort2 wort3 wort4'
 ```
+
+Ein abgelaufener oder widerrufener Login ist kein manueller Sonderfall: Datenfunktionen starten automatisch einen neuen Device-Login (oder pollen einen laufenden) und geben den Login-Link als `401`-Meldung zurück. Nach der Browser-Bestätigung reicht derselbe Aufruf erneut – der Login wird dabei abgeschlossen. MAS rotiert Refresh-Tokens bei jedem Refresh; wird die Grant-Familie serverseitig widerrufen (z. B. durch Logout, ein anderes Gerät oder eine Richtlinie), ist eine erneute ByCS-SSO-Bestätigung nötig. Ein Passwort wird dafür nie gespeichert.
 
 Anhänge (Dateien, Bilder, Videos, Audio) erscheinen in `messages` unter `file` (`name`, `mimetype`, `size`, `encrypted`). Herunterladen und bei E2EE entschlüsseln (SHA-256 wird geprüft, Dateien werden mit 0600 gespeichert):
 
@@ -184,7 +194,7 @@ curl -s $H -X POST localhost:8080/api/bycs-messenger/send \
 
 CLI: `tool bycs-messenger send --tenant 42 --room_id '!abc…' --text 'Hallo' --datei ./Brief.pdf`.
 
-REST identisch: `POST /api/bycs-messenger/auth`, `POST /api/bycs-messenger/auth-poll`, `GET /api/bycs-messenger/rooms`, `GET /api/bycs-messenger/messages?room_id=…` — jeweils mit `X-SC-Tenant`-Header. Der Login fordert `urn:matrix:client:api:*` plus eine pro Login erzeugte `urn:matrix:client:device:<id>` an; ohne diese Scopes liefert MAS keinen als Matrix-Token nutzbaren Access-Token bzw. keine `device_id`.
+REST identisch: `POST /api/bycs-messenger/auth-browser`, `POST /api/bycs-messenger/auth-browser-complete`, `POST /api/bycs-messenger/auth`, `POST /api/bycs-messenger/auth-poll`, `GET /api/bycs-messenger/rooms`, `GET /api/bycs-messenger/messages?room_id=…` — jeweils mit `X-SC-Tenant`-Header. Der Login fordert `urn:matrix:client:api:*` plus eine pro Login erzeugte `urn:matrix:client:device:<id>` an; ohne diese Scopes liefert MAS keinen als Matrix-Token nutzbaren Access-Token bzw. keine `device_id`.
 
 ## Auth (einmal anmelden, überall angemeldet)
 

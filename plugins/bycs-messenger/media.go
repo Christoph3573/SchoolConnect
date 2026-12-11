@@ -138,7 +138,7 @@ func (p *Plugin) download(ctx context.Context, args map[string]string) (any, err
 	}
 	asBase64, _ := strconv.ParseBool(strings.TrimSpace(args["base64"]))
 
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (p *Plugin) download(ctx context.Context, args map[string]string) (any, err
 
 	evt, err := ts.client.GetEvent(ctx, id.RoomID(roomID), id.EventID(eventID))
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 	evts, derrs := ts.decryptEvents(ctx, id.RoomID(roomID), []*event.Event{evt})
 	if derrs[0] != nil {
@@ -163,7 +163,7 @@ func (p *Plugin) download(ctx context.Context, args map[string]string) (any, err
 	}
 	data, err := ts.fetchMedia(ctx, mi)
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 
 	out := mi.describe()

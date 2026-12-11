@@ -57,7 +57,7 @@ func (p *Plugin) receive(ctx context.Context, args map[string]string) (any, erro
 	}
 	roomFilter := strings.TrimSpace(firstNonEmpty(args["room_id"], args["room"], args["raum"]))
 
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (p *Plugin) receive(ctx context.Context, args map[string]string) (any, erro
 	}
 	resp, err := cli.FullSyncRequest(ctx, req)
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 
 	ts.mu.Lock()

@@ -37,14 +37,21 @@ var errNotAuthenticated = coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
 
 // pendingAuth ist der laufende Device-Code-Login eines Tenants.
 type pendingAuth struct {
-	DeviceCode              string    `json:"device_code"`
-	UserCode                string    `json:"user_code"`
+	DeviceCode              string    `json:"device_code,omitempty"`
+	UserCode                string    `json:"user_code,omitempty"`
 	VerificationURI         string    `json:"verification_uri,omitempty"`
 	VerificationURIComplete string    `json:"verification_uri_complete,omitempty"`
 	ExpiresAt               time.Time `json:"expires_at"`
-	Interval                int       `json:"interval"`
+	Interval                int       `json:"interval,omitempty"`
 	Scope                   string    `json:"scope,omitempty"`
 	DeviceID                string    `json:"device_id,omitempty"`
+
+	// Authorization Code + PKCE
+	Mode             string `json:"mode,omitempty"` // "authcode" (leer = device code)
+	CodeVerifier     string `json:"code_verifier,omitempty"`
+	State            string `json:"state,omitempty"`
+	RedirectURI      string `json:"redirect_uri,omitempty"`
+	AuthorizationURL string `json:"authorization_url,omitempty"`
 }
 
 // storedSession ist der persistente Zustand eines Tenants
@@ -208,12 +215,51 @@ func (p *Plugin) ensureSession(ctx context.Context) (*tenantSession, error) {
 		if s.Pending != nil && time.Now().Before(s.Pending.ExpiresAt) {
 			return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
 				"login noch nicht abgeschlossen: Link "+s.Pending.VerificationURIComplete+
-					" im Browser bestätigen, dann bycs-messenger.auth-poll aufrufen")
+					" im Browser bestätigen; der nächste Aufruf schließt den Login automatisch ab")
 		}
 		return nil, errNotAuthenticated
 	}
 	if err := p.startLocked(ctx, ts, s); err != nil {
 		return nil, err
+	}
+	return ts, nil
+}
+
+// ensureSessionAuto ist wie ensureSession, aber bei fehlender/abgelaufener
+// Session wird automatisch ein Device-Login gestartet bzw. ein laufender
+// Login gepollt. So muss nach einem Revoke nicht manuell auth/auth-poll
+// aufgerufen werden.
+func (p *Plugin) ensureSessionAuto(ctx context.Context) (*tenantSession, error) {
+	ts, err := p.ensureSession(ctx)
+	if err != nil {
+		if !isUnauthorized(err) && !isAuthFailure(err) {
+			return nil, err
+		}
+		if rerr := p.reauth(ctx, err); rerr != nil {
+			return nil, rerr
+		}
+		return p.ensureSession(ctx)
+	}
+	// Refresh vor dem eigentlichen Request: erkennt eine widerrufene Session
+	// und erneuert den Token, bevor der Handler arbeitet.
+	ts.mu.Lock()
+	tm := ts.tokens
+	ts.mu.Unlock()
+	if tm == nil {
+		return ts, nil
+	}
+	if _, terr := tm.Token(ctx, ""); terr != nil {
+		if !isAuthFailure(terr) {
+			return nil, matrixError(terr)
+		}
+		ts.mu.Lock()
+		ts.close()
+		ts.mu.Unlock()
+		p.dropSession(ts.tenant)
+		if rerr := p.reauth(ctx, terr); rerr != nil {
+			return nil, rerr
+		}
+		return p.ensureSession(ctx)
 	}
 	return ts, nil
 }
@@ -463,11 +509,41 @@ func matrixError(err error) error {
 		return nil
 	}
 	if isAuthFailure(err) {
-		return coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
-			"session abgelaufen oder widerrufen (bycs-messenger.auth erneut aufrufen): "+truncateBody([]byte(err.Error())))
+		return coreerrors.Wrap(coreerrors.CodeUnauthorized, pluginID,
+			"session abgelaufen oder widerrufen: "+truncateBody([]byte(err.Error()))+
+				" (der nächste Aufruf startet den Login automatisch)", err)
 	}
 	return coreerrors.Wrap(coreerrors.CodeUpstream, pluginID,
 		"matrix-anfrage fehlgeschlagen: "+truncateBody([]byte(err.Error())), err)
+}
+
+// matrixErrorAuto reagiert auf eine abgelaufene/widerrufene Session: Es startet
+// automatisch einen neuen Device-Login (oder schließt einen laufenden ab) und
+// liefert den Login-Link als Fehlermeldung. Bei erfolgreicher Erneuerung muss
+// der Aufrufer den Request wiederholen; der nächste Aufruf läuft dann durch.
+func (p *Plugin) matrixErrorAuto(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if !isAuthFailure(err) {
+		return matrixError(err)
+	}
+	// Nicht reauth-en, während der Aufrufer ts.mu hält: auth/ensureSession
+	// würde denselben Mutex erneut anfordern (Deadlock). Der nächste Aufruf
+	// läuft dann über ensureSessionAuto.
+	if t, terr := requireTenant(ctx); terr == nil {
+		if ts := p.getSession(t); ts != nil {
+			if !ts.mu.TryLock() {
+				return matrixError(err)
+			}
+			ts.mu.Unlock()
+		}
+	}
+	if rerr := p.reauth(ctx, err); rerr != nil {
+		return rerr
+	}
+	return coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
+		"session erneuert - bitte den aufruf wiederholen")
 }
 
 // isAuthFailure: Token vom Homeserver abgelehnt oder Refresh-Token ungültig

@@ -59,7 +59,7 @@ func (p *Plugin) send(ctx context.Context, args map[string]string) (any, error) 
 			`"html" braucht zusätzlich "text" (Klartext-Fallback)`)
 	}
 
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (p *Plugin) send(ctx context.Context, args map[string]string) (any, error) 
 
 	encrypted, err := ts.roomEncrypted(ctx, roomID)
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 
 	var sent []any
@@ -91,12 +91,12 @@ func (p *Plugin) send(ctx context.Context, args map[string]string) (any, error) 
 	if file != nil {
 		content, err := ts.uploadFile(ctx, file, encrypted)
 		if err != nil {
-			return nil, matrixError(err)
+			return nil, p.matrixErrorAuto(ctx, err)
 		}
 		content.RelatesTo = relates()
 		resp, err := ts.sendMessage(ctx, roomID, encrypted, content, txn("-file"))
 		if err != nil {
-			return nil, matrixError(err)
+			return nil, p.matrixErrorAuto(ctx, err)
 		}
 		sent = append(sent, map[string]any{
 			"event_id": resp.EventID.String(),
@@ -117,7 +117,7 @@ func (p *Plugin) send(ctx context.Context, args map[string]string) (any, error) 
 		content.RelatesTo = relates()
 		resp, err := ts.sendMessage(ctx, roomID, encrypted, content, txn(""))
 		if err != nil {
-			return nil, matrixError(err)
+			return nil, p.matrixErrorAuto(ctx, err)
 		}
 		sent = append(sent, map[string]any{"event_id": resp.EventID.String(), "kind": "text"})
 	}

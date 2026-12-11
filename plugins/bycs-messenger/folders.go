@@ -49,7 +49,7 @@ func (p *Plugin) folders(ctx context.Context, _ map[string]string) (any, error) 
 	if _, err := requireTenant(ctx); err != nil {
 		return nil, err
 	}
-	ts, err := p.ensureSession(ctx)
+	ts, err := p.ensureSessionAuto(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (p *Plugin) folders(ctx context.Context, _ map[string]string) (any, error) 
 	}
 	resp, err := ts.client.FullSyncRequest(ctx, mautrix.ReqSync{Timeout: 0, FilterID: foldersFilter})
 	if err != nil {
-		return nil, matrixError(err)
+		return nil, p.matrixErrorAuto(ctx, err)
 	}
 	return buildFolders(resp, ts.client.UserID), nil
 }
