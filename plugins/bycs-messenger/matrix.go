@@ -201,6 +201,11 @@ func (p *Plugin) ensureSession(ctx context.Context) (*tenantSession, error) {
 		return nil, err
 	}
 	if s.AccessToken == "" {
+		if s.Pending != nil && time.Now().Before(s.Pending.ExpiresAt) {
+			return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
+				"login noch nicht abgeschlossen: Link "+s.Pending.VerificationURIComplete+
+					" im Browser bestätigen, dann bycs-messenger.auth-poll aufrufen")
+		}
 		return nil, errNotAuthenticated
 	}
 	ts.sessMu.Lock()
