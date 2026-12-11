@@ -282,7 +282,6 @@ func (p *Plugin) startLocked(ctx context.Context, ts *tenantSession, s storedSes
 
 	synced := make(chan struct{})
 	var syncedOnce sync.Once
-	syncDone := make(chan struct{})
 	markSynced := func() { syncedOnce.Do(func() { close(synced) }) }
 	if ext, ok := cli.Syncer.(mautrix.ExtensibleSyncer); ok {
 		ext.OnSync(func(ctx context.Context, resp *mautrix.RespSync, since string) bool {
@@ -297,15 +296,26 @@ func (p *Plugin) startLocked(ctx context.Context, ts *tenantSession, s storedSes
 	ts.client = cli
 	ts.mach = mach
 	ts.synced = synced
-	ts.syncDone = syncDone
+	// Kein Dauer-Sync: rooms/messages arbeiten mit direkten API-Calls und dem
+	// Key-Backup. Der Sync (To-Device-Room-Keys) startet nur bei Bedarf.
+	return nil
+}
 
+// startSyncLocked startet den Sync-Loop einmalig (nur nötig, solange kein
+// Backup-Schlüssel vorhanden ist). Muss mit gehaltenem ts.mu aufgerufen werden.
+func (ts *tenantSession) startSyncLocked() {
+	if ts.client == nil || ts.cancel != nil {
+		return
+	}
 	syncCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	ts.cancel = cancel
+	ts.syncDone = done
+	cli := ts.client
 	go func() {
-		defer close(syncDone)
+		defer close(done)
 		_ = cli.SyncWithContext(syncCtx)
 	}()
-	return nil
 }
 
 // openStores legt SQLite-State- und Crypto-Store des Tenants an (reines Go,
@@ -464,24 +474,6 @@ func (p *Plugin) pickleKey() ([]byte, error) {
 }
 
 // --- Hilfen ---
-
-func stateContent(state mautrix.RoomStateMap, et event.Type) (map[string]any, bool) {
-	m := state[et]
-	if len(m) == 0 {
-		return nil, false
-	}
-	evt := m[""]
-	if evt == nil {
-		for _, candidate := range m {
-			evt = candidate
-			break
-		}
-	}
-	if evt == nil || evt.Content.Raw == nil {
-		return nil, false
-	}
-	return evt.Content.Raw, true
-}
 
 func matrixError(err error) error {
 	if err == nil {

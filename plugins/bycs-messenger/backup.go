@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
@@ -105,53 +106,124 @@ func (ts *tenantSession) loadBackupKey(ctx context.Context, version string) {
 	ts.backupVersion = id.KeyBackupVersion(version)
 }
 
-// fetchRoomKey lädt genau eine Megolm-Session aus dem Key-Backup und
-// importiert sie (ein HTTP-Call, ~60 ms statt Komplett-Download).
+// restoreRoomKeys lädt fehlende Megolm-Sessions gezielt aus dem Key-Backup
+// (GET /room_keys/keys/{room}/{session}, ~60 ms je Call). HTTP + Backup-
+// Entschlüsselung laufen parallel, der Import in SQLite seriell.
 // Muss mit gehaltenem ts.mu aufgerufen werden.
-func (ts *tenantSession) fetchRoomKey(ctx context.Context, roomID id.RoomID, sessionID id.SessionID) error {
+func (ts *tenantSession) restoreRoomKeys(ctx context.Context, roomID id.RoomID, sessionIDs []id.SessionID) map[id.SessionID]error {
+	errs := make(map[id.SessionID]error, len(sessionIDs))
+	fail := func(err error) map[id.SessionID]error {
+		for _, sid := range sessionIDs {
+			errs[sid] = err
+		}
+		return errs
+	}
 	if ts.backupKey == nil {
-		return errNoBackup
+		return fail(errNoBackup)
 	}
 	if ts.backupVersion == "" {
 		info, err := ts.mach.GetAndVerifyLatestKeyBackupVersion(ctx, ts.backupKey)
 		if err != nil {
-			return err
+			return fail(err)
 		}
 		if info == nil {
-			return errNoBackup
+			return fail(errNoBackup)
 		}
 		ts.backupVersion = info.Version
 	}
-	resp, err := ts.client.GetKeyBackupForRoomAndSession(ctx, ts.backupVersion, roomID, sessionID)
-	if err != nil {
-		return err
+
+	type fetched struct {
+		data *backup.MegolmSessionData
+		err  error
 	}
-	data, err := resp.SessionData.Decrypt(ts.backupKey)
-	if err != nil {
-		return err
+	results := make([]fetched, len(sessionIDs))
+	sem := make(chan struct{}, backupFetchConcurrency)
+	var wg sync.WaitGroup
+	for i, sid := range sessionIDs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			resp, err := ts.client.GetKeyBackupForRoomAndSession(ctx, ts.backupVersion, roomID, sid)
+			if err != nil {
+				results[i].err = err
+				return
+			}
+			results[i].data, results[i].err = resp.SessionData.Decrypt(ts.backupKey)
+		}()
 	}
-	_, err = ts.mach.ImportRoomKeyFromBackup(ctx, ts.backupVersion, roomID, sessionID, data)
-	return err
+	wg.Wait()
+
+	for i, sid := range sessionIDs {
+		if results[i].err != nil {
+			errs[sid] = results[i].err
+			continue
+		}
+		if _, err := ts.mach.ImportRoomKeyFromBackup(ctx, ts.backupVersion, roomID, sid, results[i].data); err != nil {
+			errs[sid] = err
+		}
+	}
+	return errs
 }
 
-// decryptEvent entschlüsselt ein m.room.encrypted-Event. Fehlt die Session
-// lokal, wird sie einmal pro Request aus dem Key-Backup nachgeladen.
+const backupFetchConcurrency = 8
+
+// decryptEvents entschlüsselt alle m.room.encrypted-Events eines Raums. Erst
+// mit lokalen Sessions; fehlende Sessions werden gesammelt, in einem Rutsch aus
+// dem Key-Backup geholt und die betroffenen Events erneut entschlüsselt.
+// Nicht verschlüsselte Events werden unverändert durchgereicht.
 // Muss mit gehaltenem ts.mu aufgerufen werden.
-func (ts *tenantSession) decryptEvent(ctx context.Context, evt *event.Event, tried map[id.SessionID]bool) (*event.Event, error) {
-	_ = evt.Content.ParseRaw(evt.Type)
-	dec, err := ts.mach.DecryptMegolmEvent(ctx, evt)
-	if err == nil || !errors.Is(err, crypto.ErrNoSessionFound) || ts.backupKey == nil {
-		return dec, err
+func (ts *tenantSession) decryptEvents(ctx context.Context, roomID id.RoomID, evts []*event.Event) ([]*event.Event, []error) {
+	out := make([]*event.Event, len(evts))
+	errs := make([]error, len(evts))
+	sessions := make([]id.SessionID, len(evts))
+	var missing []id.SessionID
+	seen := map[id.SessionID]bool{}
+
+	for i, evt := range evts {
+		out[i] = evt
+		if evt.Type != event.EventEncrypted {
+			continue
+		}
+		if evt.RoomID == "" {
+			evt.RoomID = roomID
+		}
+		_ = evt.Content.ParseRaw(evt.Type)
+		if c, ok := evt.Content.Parsed.(*event.EncryptedEventContent); ok {
+			sessions[i] = c.SessionID
+		}
+		dec, err := ts.mach.DecryptMegolmEvent(ctx, evt)
+		if err == nil {
+			out[i] = dec
+			continue
+		}
+		errs[i] = err
+		if sid := sessions[i]; sid != "" && errors.Is(err, crypto.ErrNoSessionFound) && !seen[sid] {
+			seen[sid] = true
+			missing = append(missing, sid)
+		}
 	}
-	content, ok := evt.Content.Parsed.(*event.EncryptedEventContent)
-	if !ok || content.SessionID == "" || tried[content.SessionID] {
-		return nil, err
+	if len(missing) == 0 || ts.backupKey == nil {
+		return out, errs
 	}
-	tried[content.SessionID] = true
-	if ferr := ts.fetchRoomKey(ctx, evt.RoomID, content.SessionID); ferr != nil {
-		return nil, fmt.Errorf("%w; backup: %w", err, ferr)
+
+	restoreErrs := ts.restoreRoomKeys(ctx, roomID, missing)
+	for i, evt := range evts {
+		if errs[i] == nil || !errors.Is(errs[i], crypto.ErrNoSessionFound) || sessions[i] == "" {
+			continue
+		}
+		if rerr := restoreErrs[sessions[i]]; rerr != nil {
+			errs[i] = fmt.Errorf("%w; backup: %w", errs[i], rerr)
+			continue
+		}
+		if dec, err := ts.mach.DecryptMegolmEvent(ctx, evt); err == nil {
+			out[i], errs[i] = dec, nil
+		} else {
+			errs[i] = err
+		}
 	}
-	return ts.mach.DecryptMegolmEvent(ctx, evt)
+	return out, errs
 }
 
 // decryptErrorReason macht Entschlüsselungsfehler für Clients lesbar.

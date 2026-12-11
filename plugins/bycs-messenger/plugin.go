@@ -23,6 +23,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -406,12 +407,21 @@ func (p *Plugin) rooms(ctx context.Context, _ map[string]string) (any, error) {
 		return nil, errNotAuthenticated
 	}
 
-	resp, err := ts.client.JoinedRooms(ctx)
+	// Ein gefilterter /sync statt joined_rooms + /state je Raum (N+1, inkl.
+	// kompletter Mitgliederlisten). Nur die benötigten State-Typen und das
+	// letzte Nachrichten-Event (für Sortierung/Vorschau-Zeitstempel).
+	// Der next_batch wird bewusst nicht gespeichert: To-Device-Events bleiben
+	// so auf dem Server und gehen dem Crypto-Sync nicht verloren.
+	resp, err := ts.client.FullSyncRequest(ctx, mautrix.ReqSync{Timeout: 0, FilterID: roomsFilter})
 	if err != nil {
 		return nil, matrixError(err)
 	}
-	rooms := make([]any, 0, len(resp.JoinedRooms))
-	for _, roomID := range resp.JoinedRooms {
+	type roomInfo struct {
+		info   map[string]any
+		lastTS int64
+	}
+	list := make([]roomInfo, 0, len(resp.Rooms.Join))
+	for roomID, jr := range resp.Rooms.Join {
 		info := map[string]any{
 			"id":         roomID.String(),
 			"name":       "",
@@ -419,20 +429,45 @@ func (p *Plugin) rooms(ctx context.Context, _ map[string]string) (any, error) {
 			"avatar_url": "",
 			"encrypted":  false,
 		}
-		state, serr := ts.client.State(ctx, roomID)
-		if serr == nil {
-			if raw, ok := stateContent(state, event.StateRoomName); ok {
-				info["name"], _ = raw["name"].(string)
+		var lastTS int64
+		apply := func(evts []*event.Event) {
+			for _, evt := range evts {
+				if evt.StateKey == nil {
+					if evt.Timestamp > lastTS {
+						lastTS = evt.Timestamp
+					}
+					continue
+				}
+				switch evt.Type {
+				case event.StateRoomName:
+					info["name"], _ = evt.Content.Raw["name"].(string)
+				case event.StateTopic:
+					info["topic"], _ = evt.Content.Raw["topic"].(string)
+				case event.StateRoomAvatar:
+					info["avatar_url"], _ = evt.Content.Raw["url"].(string)
+				case event.StateEncryption:
+					info["encrypted"] = true
+				case event.StateCanonicalAlias:
+					if info["name"] == "" {
+						info["name"], _ = evt.Content.Raw["alias"].(string)
+					}
+				}
 			}
-			if raw, ok := stateContent(state, event.StateTopic); ok {
-				info["topic"], _ = raw["topic"].(string)
-			}
-			if raw, ok := stateContent(state, event.StateRoomAvatar); ok {
-				info["avatar_url"], _ = raw["url"].(string)
-			}
-			info["encrypted"] = len(state[event.StateEncryption]) > 0
 		}
-		rooms = append(rooms, info)
+		apply(jr.State.Events)
+		if jr.StateAfter != nil {
+			apply(jr.StateAfter.Events)
+		}
+		apply(jr.Timeline.Events)
+		if lastTS > 0 {
+			info["last_activity"] = lastTS
+		}
+		list = append(list, roomInfo{info: info, lastTS: lastTS})
+	}
+	sort.Slice(list, func(a, b int) bool { return list[a].lastTS > list[b].lastTS })
+	rooms := make([]any, 0, len(list))
+	for _, r := range list {
+		rooms = append(rooms, r.info)
 	}
 	return map[string]any{"count": len(rooms), "rooms": rooms}, nil
 }
@@ -468,31 +503,26 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	// Ohne Backup-Schlüssel kommen Room-Keys nur per Sync (To-Device);
 	// mit Backup-Schlüssel werden fehlende Keys gezielt nachgeladen.
 	if ts.backupKey == nil {
+		ts.startSyncLocked()
 		ts.waitSynced(ctx, 5*time.Second)
 	}
 
+	// Serverseitig filtern: nur Nachrichten-Events, keine Member-/State-Events.
+	filter := &mautrix.FilterPart{
+		Types:           []event.Type{event.EventMessage, event.EventEncrypted, event.EventSticker},
+		LazyLoadMembers: true,
+	}
 	resp, err := ts.client.Messages(ctx, id.RoomID(roomID), strings.TrimSpace(args["from"]), "",
-		mautrix.DirectionBackward, nil, limit)
+		mautrix.DirectionBackward, filter, limit)
 	if err != nil {
 		return nil, matrixError(err)
 	}
 
-	chunk := make([]any, 0, len(resp.Chunk))
-	tried := map[id.SessionID]bool{}
-	for _, evt := range resp.Chunk {
-		decrypted := false
-		decryptErr := ""
-		if evt.Type == event.EventEncrypted {
-			if evt.RoomID == "" {
-				evt.RoomID = id.RoomID(roomID)
-			}
-			if dec, derr := ts.decryptEvent(ctx, evt, tried); derr == nil {
-				evt = dec
-				decrypted = true
-			} else {
-				decryptErr = decryptErrorReason(derr)
-			}
-		}
+	evts, derrs := ts.decryptEvents(ctx, id.RoomID(roomID), resp.Chunk)
+	chunk := make([]any, 0, len(evts))
+	for i, evt := range evts {
+		decrypted := resp.Chunk[i].Type == event.EventEncrypted && derrs[i] == nil
+		decryptErr := decryptErrorReason(derrs[i])
 		if evt.StateKey != nil {
 			continue
 		}
@@ -613,6 +643,13 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 
 	return out, nil
 }
+
+// roomsFilter: nur Raum-Metadaten, keine Mitglieder, Presence, Account-Data
+// oder Ephemeral-Events; Timeline auf das letzte Nachrichten-Event begrenzt.
+const roomsFilter = `{"presence":{"types":[]},"account_data":{"types":[]},` +
+	`"room":{"state":{"types":["m.room.name","m.room.topic","m.room.avatar","m.room.encryption","m.room.canonical_alias"],"lazy_load_members":true},` +
+	`"timeline":{"limit":1,"types":["m.room.message","m.room.encrypted","m.sticker"]},` +
+	`"ephemeral":{"types":[]},"account_data":{"types":[]},"include_leave":false}}`
 
 // --- Hilfen ---
 

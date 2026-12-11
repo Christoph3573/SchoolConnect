@@ -189,12 +189,38 @@ func TestPassphraseUnlocksBackupAndDecrypts(t *testing.T) {
 		})},
 	}
 	_ = json.Unmarshal(evt.Content.VeryRaw, &evt.Content.Raw)
-	dec, err := ts.decryptEvent(ctx, evt, map[id.SessionID]bool{})
+
+	// Zweite Nachricht derselben Megolm-Session: darf keinen zweiten Abruf auslösen.
+	plain2, _ := json.Marshal(map[string]any{
+		"room_id": roomID,
+		"type":    "m.room.message",
+		"content": map[string]any{"msgtype": "m.text", "body": "Zweite Nachricht"},
+	})
+	cipher2, err := out.Encrypt(plain2)
 	if err != nil {
-		t.Fatalf("decryptEvent: %v", err)
+		t.Fatal(err)
 	}
-	if body, _ := dec.Content.Raw["body"].(string); body != "Hallo aus dem Verlauf" {
-		t.Fatalf("klartext falsch: %q", body)
+	evt2 := &event.Event{Type: event.EventEncrypted, ID: "$evt2", Sender: "@lehrer:messenger.bycs.de",
+		Content: event.Content{VeryRaw: mustJSON(t, map[string]any{
+			"algorithm":  id.AlgorithmMegolmV1,
+			"sender_key": senderKey,
+			"device_id":  "OTHER",
+			"session_id": out.ID(),
+			"ciphertext": string(cipher2),
+		})}}
+	_ = json.Unmarshal(evt2.Content.VeryRaw, &evt2.Content.Raw)
+	plainEvt := &event.Event{Type: event.EventMessage, ID: "$plain", Content: event.Content{Raw: map[string]any{"body": "unverschlüsselt"}}}
+
+	decs, errs := ts.decryptEvents(ctx, roomID, []*event.Event{evt2, plainEvt, evt})
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("decryptEvents[%d]: %v", i, err)
+		}
+	}
+	for i, want := range []string{"Zweite Nachricht", "unverschlüsselt", "Hallo aus dem Verlauf"} {
+		if body, _ := decs[i].Content.Raw["body"].(string); body != want {
+			t.Fatalf("klartext[%d] = %q, erwartet %q", i, body, want)
+		}
 	}
 	if fake.keyFetches != 1 {
 		t.Fatalf("erwartet genau 1 backup-abruf, bekommen %d", fake.keyFetches)
