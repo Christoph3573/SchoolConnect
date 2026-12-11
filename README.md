@@ -3,7 +3,7 @@ A unified interface for accessing and interacting with digital school services.
 
 Einheitliche Go-Schnittstelle zu bayerischen Schulplattformen. Jede Plattform ist ein Plugin. CLI, REST und MCP greifen auf dieselbe Plugin Runtime zu.
 
-## Architektur (Ports & Adapters, stdlib-only)
+## Architektur (Ports & Adapters, Core stdlib)
 
 ```text
 CLI ─┐
@@ -68,15 +68,15 @@ curl -H 'X-SC-Tenant: klasse-10b' -H "X-SC-Tenant-Sig: $SIG" localhost:8080/api/
 SC_TENANT=klasse-10b /tmp/schoolconnect mcp
 ```
 
-Env-Übersicht: `REST_ADDR` (Default `:8080`), `SCHOOLCONNECT_CONFIG_DIR` (Default `~/.config/schoolconnect`), `LOG_LEVEL`, `SC_TENANT` (CLI/MCP), `SC_REQUIRE_TENANT=true` (REST-Pflicht, Default `false`), `SC_TENANT_SHARED_SECRET` (HMAC, optional).
+Env-Übersicht: `REST_ADDR` (Default `:8080`), `SCHOOLCONNECT_CONFIG_DIR` (Default `~/.config/schoolconnect`), `LOG_LEVEL`, `SC_TENANT` (CLI/MCP), `SC_REQUIRE_TENANT=true` (REST-Pflicht, Default `false`), `SC_TENANT_SHARED_SECRET` (HMAC, optional). ByCS Messenger zusätzlich: `MATRIX_HOMESERVER` (Default `https://matrix.messenger.bycs.de`), `MAS_BASE_URL` (Default `https://mas.messenger.bycs.de`), `BYCS_MESSENGER_SCOPE` (Default `openid email urn:matrix:client:api:*`; Device-Scope wird automatisch ergänzt, `profile` wird von MAS nicht unterstützt), `BYCS_MESSENGER_PICKLE_SECRET` (stabiler Crypto-Pickle-Key; sonst wird `<config>/bycs-messenger/pickle.key` erzeugt).
 
 ## Schnellstart
 
-Voraussetzung: Go ≥ 1.26, keine weiteren Dependencies (stdlib-only).
+Voraussetzung: Go ≥ 1.26. Der Core ist stdlib; der ByCS-Messenger nutzt `maunium.net/go/mautrix`, `modernc.org/sqlite` (reines Go) und `github.com/rs/zerolog`. Deshalb **immer mit `-tags goolm` und `CGO_ENABLED=0`** bauen — die libolm-/cgo-Variante wird nicht benötigt.
 
 ```bash
-go vet ./...
-go build -o /tmp/schoolconnect ./cmd/schoolconnect
+go vet -tags goolm ./...
+CGO_ENABLED=0 go build -tags goolm -o /tmp/schoolconnect ./cmd/schoolconnect
 /tmp/schoolconnect list
 ```
 
@@ -121,6 +121,25 @@ MCP-Beispiel (`tools/call`):
 | Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
+| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `rooms`, `messages`, `verify-recovery` |
+
+## ByCS Messenger (Device-Code + Matrix E2EE)
+
+`bycs-messenger` hat **kein** Passwort-Login: `auth` startet einen OAuth-Device-Code-Flow gegen MAS, `auth-poll` fragt den Token-Endpunkt ab. Der Tenant ist Pflicht (REST: `X-SC-Tenant`, z.B. die JWT-`user_id`); ohne Tenant antworten alle Funktionen mit `401 tenant_required`. Tokens, Crypto-DB und der gecachte OAuth-Client liegen unter `<config>/bycs-messenger/<tenant>/` bzw. `<config>/bycs-messenger/mas-client.json` (Verzeichnis 0700, Dateien 0600).
+
+```bash
+# Login starten (liefert user_code + verification_uri_complete):
+/tmp/schoolconnect tool bycs-messenger auth --tenant 42
+# Nach Bestätigung im Browser pollen:
+/tmp/schoolconnect tool bycs-messenger auth-poll --tenant 42
+# Räume/Verlauf:
+/tmp/schoolconnect tool bycs-messenger rooms --tenant 42
+/tmp/schoolconnect tool bycs-messenger messages --tenant 42 --room_id '!abc:matrix.messenger.bycs.de' --limit 50
+# Gerät per Recovery-Key verifizieren (inkl. best-effort Key-Backup-Import):
+/tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'EsTE s92N …'
+```
+
+REST identisch: `POST /api/bycs-messenger/auth`, `POST /api/bycs-messenger/auth-poll`, `GET /api/bycs-messenger/rooms`, `GET /api/bycs-messenger/messages?room_id=…` — jeweils mit `X-SC-Tenant`-Header. Der Login fordert `urn:matrix:client:api:*` plus eine pro Login erzeugte `urn:matrix:client:device:<id>` an; ohne diese Scopes liefert MAS keinen als Matrix-Token nutzbaren Access-Token bzw. keine `device_id`.
 
 ## Auth (einmal anmelden, überall angemeldet)
 

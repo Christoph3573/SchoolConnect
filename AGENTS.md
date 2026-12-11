@@ -2,7 +2,7 @@
 
 Einheitliche Go-Schnittstelle zu bayerischen Schulplattformen. Jede Plattform ist ein Plugin. CLI, REST und MCP greifen auf dieselbe Plugin Runtime zu.
 
-## Architektur (Ports & Adapters, stdlib-only)
+## Architektur (Ports & Adapters, Core stdlib)
 
 ```text
 CLI ─┐
@@ -46,8 +46,8 @@ MCP-Namen immer exakt über `Runtime.CallMCP()` auflösen (String-Split ist wege
 ## Verifizieren
 
 ```bash
-go vet ./...
-go build -o /tmp/schoolconnect ./cmd/schoolconnect
+go vet -tags goolm ./...
+CGO_ENABLED=0 go build -tags goolm -o /tmp/schoolconnect ./cmd/schoolconnect
 /tmp/schoolconnect list
 /tmp/schoolconnect tool lernplan-bayern search --query Funktionen
 ```
@@ -55,5 +55,5 @@ go build -o /tmp/schoolconnect ./cmd/schoolconnect
 ## Don'ts
 
 - Keine Plattform-Imports in `internal/`; keine Adapter-`switch`es pro Plugin.
-- Keine neuen Dependencies ohne Absprache (aktuell stdlib-only).
+- Keine neuen Dependencies ohne Absprache (Core bleibt stdlib-only; Plugin-Dependencies wie mautrix/modernc sind gekapselt).
 - Keine Secrets im Code — `config.SecretFor(pluginID)` (`<ID>_SECRET`, `-`→`_`).
