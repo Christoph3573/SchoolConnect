@@ -380,6 +380,8 @@ func oauthError(status int, raw []byte) error {
 		return fmt.Errorf("%w: %s", errExpired, desc)
 	case "access_denied":
 		return fmt.Errorf("%w: %s", errAccessDenied, desc)
+	case "invalid_grant":
+		return fmt.Errorf("%w: %s", errSessionRevoked, desc)
 	case "invalid_scope":
 		return fmt.Errorf("%w: %s", errInvalidScope, desc)
 	case "":

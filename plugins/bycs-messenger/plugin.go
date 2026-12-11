@@ -58,7 +58,8 @@ type Plugin struct {
 	regMu sync.Mutex
 	reg   *masClientRegistration
 
-	fileMu sync.Mutex // serialisiert session.json-Schreibzugriffe
+	lockMu sync.Mutex
+	locks  map[string]*sync.Mutex // prozesslokale Session-Sperre je Tenant (+ flock)
 }
 
 // New erzeugt das Plugin. Der Core-Client liefert Timeout/Transport; die
@@ -189,9 +190,10 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 		ts.mu.Unlock()
 		// Session tot: Tokens verwerfen und neuen Device-Login starten.
 		p.dropSession(t)
-		s.AccessToken, s.RefreshToken, s.ExpiresAt = "", "", time.Time{}
-		s.Verified, s.BackupVersion = false, ""
-		if err := p.saveSession(t, s); err != nil {
+		if s, err = p.updateSession(ctx, t, func(cur *storedSession) error {
+			clearTokens(cur)
+			return nil
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -230,11 +232,13 @@ func (p *Plugin) auth(ctx context.Context, _ map[string]string) (any, error) {
 		Scope:                   scope,
 		DeviceID:                deviceID,
 	}
-	s.Pending = pending
-	s.Homeserver = p.homeserver()
-	s.MasBase = masBase
-	s.ClientID = reg.ClientID
-	if err := p.saveSession(t, s); err != nil {
+	if _, err := p.updateSession(ctx, t, func(cur *storedSession) error {
+		cur.Pending = pending
+		cur.Homeserver = p.homeserver()
+		cur.MasBase = masBase
+		cur.ClientID = reg.ClientID
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -269,8 +273,7 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 			"kein laufender Device-Login (zuerst bycs-messenger.auth aufrufen)")
 	}
 	if time.Now().After(s.Pending.ExpiresAt) {
-		s.Pending = nil
-		_ = p.saveSession(t, s)
+		_, _ = p.updateSession(ctx, t, func(cur *storedSession) error { cur.Pending = nil; return nil })
 		return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
 			"device code abgelaufen (bycs-messenger.auth erneut aufrufen)")
 	}
@@ -293,14 +296,12 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 	switch {
 	case errors.Is(err, errPending), errors.Is(err, errSlowDown):
 		return map[string]any{"pending": true}, nil
-	case errors.Is(err, errExpired):
-		s.Pending = nil
-		_ = p.saveSession(t, s)
+	case errors.Is(err, errExpired), errors.Is(err, errSessionRevoked):
+		_, _ = p.updateSession(ctx, t, func(cur *storedSession) error { cur.Pending = nil; return nil })
 		return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
 			"device code abgelaufen (bycs-messenger.auth erneut aufrufen)")
 	case errors.Is(err, errAccessDenied):
-		s.Pending = nil
-		_ = p.saveSession(t, s)
+		_, _ = p.updateSession(ctx, t, func(cur *storedSession) error { cur.Pending = nil; return nil })
 		return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
 			"login abgelehnt (Device-Login verweigert)")
 	case err != nil:
@@ -315,17 +316,27 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 
 	// Token zuerst sichern (der Device-Code ist jetzt verbraucht), dann
 	// user_id/device_id vom Homeserver nachziehen.
-	s.AccessToken = tok.AccessToken
-	s.RefreshToken = tok.RefreshToken
-	s.ExpiresAt = tokenExpiry(tok.ExpiresIn)
-	s.UserID = ""
-	s.DeviceID = pendingDeviceID
-	s.Homeserver = homeserver
-	s.MasBase = masBase
-	s.ClientID = clientID
-	s.Pending = nil
-	s.Verified = false
-	if err := p.saveSession(t, s); err != nil {
+	// Alte In-Memory-Session (anderes Gerät) verwerfen.
+	if old := p.getSession(t); old != nil {
+		old.mu.Lock()
+		old.close()
+		old.mu.Unlock()
+		p.dropSession(t)
+	}
+	if s, err = p.updateSession(ctx, t, func(cur *storedSession) error {
+		cur.AccessToken = tok.AccessToken
+		cur.RefreshToken = tok.RefreshToken
+		cur.ExpiresAt = tokenExpiry(tok.ExpiresIn)
+		cur.UserID = ""
+		cur.DeviceID = pendingDeviceID
+		cur.Homeserver = homeserver
+		cur.MasBase = masBase
+		cur.ClientID = clientID
+		cur.Pending = nil
+		cur.Verified = false
+		cur.BackupVersion = ""
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
@@ -340,9 +351,11 @@ func (p *Plugin) authPoll(ctx context.Context, _ map[string]string) (any, error)
 		return nil, coreerrors.New(coreerrors.CodeUpstream, pluginID,
 			"MAS lieferte keine device_id (device-scope im Login fehlt?)")
 	}
-	s.UserID = userID
-	s.DeviceID = deviceID
-	if err := p.saveSession(t, s); err != nil {
+	if s, err = p.updateSession(ctx, t, func(cur *storedSession) error {
+		cur.UserID = userID
+		cur.DeviceID = deviceID
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
@@ -367,13 +380,39 @@ func (p *Plugin) status(ctx context.Context, _ map[string]string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	authenticated := s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" &&
+		(s.RefreshToken != "" || s.ExpiresAt.IsZero() || time.Now().Before(s.ExpiresAt))
+	checked := false
+	if authenticated {
+		// Am Server prüfen (inkl. gesperrtem Refresh): eine lokal vorhandene,
+		// serverseitig widerrufene Session gilt nicht als angemeldet.
+		if ts, serr := p.ensureSession(ctx); serr == nil {
+			ts.mu.Lock()
+			_, werr := ts.client.Whoami(ctx)
+			ts.mu.Unlock()
+			switch {
+			case werr == nil:
+				checked = true
+			case isAuthFailure(werr):
+				checked, authenticated = true, false
+				ts.mu.Lock()
+				ts.close()
+				ts.mu.Unlock()
+				p.dropSession(t)
+				_, _ = p.updateSession(ctx, t, func(cur *storedSession) error { clearTokens(cur); return nil })
+				if fresh, rerr := p.readSession(t); rerr == nil {
+					s = fresh
+				}
+			}
+		}
+	}
 	out := map[string]any{
-		"authenticated": s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" &&
-			(s.RefreshToken != "" || s.ExpiresAt.IsZero() || time.Now().Before(s.ExpiresAt)),
-		"verified":  s.Verified,
-		"backup":    s.BackupVersion != "",
-		"user_id":   s.UserID,
-		"device_id": s.DeviceID,
+		"authenticated": authenticated,
+		"checked":       checked,
+		"verified":      s.Verified,
+		"backup":        s.BackupVersion != "",
+		"user_id":       s.UserID,
+		"device_id":     s.DeviceID,
 	}
 	if s.Pending != nil && time.Now().Before(s.Pending.ExpiresAt) {
 		out["pending"] = true
@@ -685,14 +724,15 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 			"weder verifizierung noch key-backup möglich", berr)
 	}
 
-	ts.sessMu.Lock()
-	ts.sess.Verified = ts.sess.Verified || verified
-	if berr == nil {
-		ts.sess.BackupVersion = string(info.Version)
-	}
-	s := ts.sess
-	ts.sessMu.Unlock()
-	_ = p.saveSession(t, s)
+	// Nur Verified/BackupVersion ändern; Tokens frisch aus der Datei lassen
+	// (ein anderer Prozess kann inzwischen refresht haben).
+	_, _ = p.updateSession(ctx, t, func(cur *storedSession) error {
+		cur.Verified = cur.Verified || verified
+		if berr == nil {
+			cur.BackupVersion = string(info.Version)
+		}
+		return nil
+	})
 
 	return out, nil
 }

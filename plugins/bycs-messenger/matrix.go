@@ -72,8 +72,7 @@ type tenantSession struct {
 	dir    string
 
 	mu     sync.Mutex // Lifecycle + Handler-Zugriff
-	sessMu sync.Mutex // schützt sess (auch gegen SaveNewToken-Callback)
-	sess   storedSession
+	tokens *tokenManager
 
 	client *mautrix.Client
 	mach   *crypto.OlmMachine
@@ -133,13 +132,11 @@ func (p *Plugin) readSession(t string) (storedSession, error) {
 	return s, nil
 }
 
-func (p *Plugin) saveSession(t string, s storedSession) error {
-	p.fileMu.Lock()
-	defer p.fileMu.Unlock()
-
-	dir := p.tenantDir(t)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return coreerrors.Wrap(coreerrors.CodeInternal, pluginID, "session-ordner anlegen fehlgeschlagen", err)
+// writeSessionFile schreibt session.json atomar (tmp + rename, 0600).
+// Aufrufer müssen withSessionLock halten (siehe updateSession).
+func (p *Plugin) writeSessionFile(t string, s storedSession) error {
+	if err := ensureDir(p.tenantDir(t)); err != nil {
+		return err
 	}
 	raw, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -152,6 +149,13 @@ func (p *Plugin) saveSession(t string, s storedSession) error {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return coreerrors.Wrap(coreerrors.CodeInternal, pluginID, "session speichern fehlgeschlagen", err)
+	}
+	return nil
+}
+
+func ensureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return coreerrors.Wrap(coreerrors.CodeInternal, pluginID, "session-ordner anlegen fehlgeschlagen", err)
 	}
 	return nil
 }
@@ -208,9 +212,6 @@ func (p *Plugin) ensureSession(ctx context.Context) (*tenantSession, error) {
 		}
 		return nil, errNotAuthenticated
 	}
-	ts.sessMu.Lock()
-	ts.sess = s
-	ts.sessMu.Unlock()
 	if err := p.startLocked(ctx, ts, s); err != nil {
 		return nil, err
 	}
@@ -228,38 +229,20 @@ func (p *Plugin) startLocked(ctx context.Context, ts *tenantSession, s storedSes
 	if homeserver == "" {
 		homeserver = p.homeserver()
 	}
-	masBase := s.MasBase
-	if masBase == "" {
-		masBase = p.masBase()
-	}
-
 	cli, err := mautrix.NewClient(homeserver, id.UserID(s.UserID), s.AccessToken)
 	if err != nil {
 		return coreerrors.Wrap(coreerrors.CodeInternal, pluginID, "matrix-client bauen fehlgeschlagen", err)
 	}
 	cli.DeviceID = id.DeviceID(s.DeviceID)
-	cli.Client = &http.Client{Transport: p.hc.Transport, Timeout: 0}
-	cli.Log = zerolog.Nop()
-
-	// OAuth-Refresh verdrahten, bevor der erste API-Call (ShareKeys) läuft.
-	if meta, clientID := p.oauthMetadata(ctx, masBase, s.ClientID); clientID != "" && meta != nil {
-		cli.OAuthSetServerMetadata(meta)
-		cli.OAuthSetTokens(clientID, s.RefreshToken, s.AccessToken, s.ExpiresAt)
-		cli.SaveNewToken = func(_ context.Context, refreshToken, accessToken string, expiry time.Time) error {
-			// Fehlt expires_in, würde sonst bei jedem Sync sofort erneut
-			// refresht; ein kurzer Puffer verhindert die Refresh-Schleife.
-			if expiry.IsZero() || time.Until(expiry) < time.Minute {
-				expiry = time.Now().Add(5 * time.Minute)
-			}
-			ts.sessMu.Lock()
-			ts.sess.RefreshToken = refreshToken
-			ts.sess.AccessToken = accessToken
-			ts.sess.ExpiresAt = expiry
-			next := ts.sess
-			ts.sessMu.Unlock()
-			return p.saveSession(ts.tenant, next)
-		}
+	// Token-Refresh macht ausschließlich der tokenManager (prozessübergreifend
+	// gesperrt); mautrix bekommt keinen Refresh-Token und refresht nie selbst.
+	base := p.hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
 	}
+	ts.tokens = &tokenManager{p: p, tenant: ts.tenant, access: s.AccessToken, expiry: s.ExpiresAt}
+	cli.Client = &http.Client{Transport: &authTransport{base: base, tm: ts.tokens}, Timeout: 0}
+	cli.Log = zerolog.Nop()
 
 	if err := p.openStores(ctx, ts, s); err != nil {
 		return err
@@ -490,7 +473,7 @@ func matrixError(err error) error {
 // isAuthFailure: Token vom Homeserver abgelehnt oder Refresh-Token ungültig
 // (nicht: Netzwerkfehler beim Refresh).
 func isAuthFailure(err error) bool {
-	if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) {
+	if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.MMissingToken) || isRevoked(err) {
 		return true
 	}
 	if errors.Is(err, mautrix.ErrFailedToRefreshToken) {
