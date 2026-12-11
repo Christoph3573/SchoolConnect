@@ -12,7 +12,7 @@ Nicht ändern:
 
 - `internal/domain`, `internal/app`, `internal/core`, `internal/adapters`
 - keine Plugin-`switches` in Adaptern oder Runtime
-- keine neuen Dependencies in `go.mod` (stdlib-only, sonst vorher Issue aufmachen)
+- keine neuen Dependencies in `go.mod` ohne Absprache (Core bleibt stdlib-only; Plugin-Dependencies werden im Plugin gekapselt)
 - keine Secrets, Tokens, Passwörter oder HAR-Files mit Echtdaten
 - keine bestehenden Plugin-IDs oder Funktionsnamen umbenennen
 
@@ -94,8 +94,8 @@ Regeln:
 ## Verifizieren
 
 ```bash
-go vet ./...
-go build -o /tmp/schoolconnect ./cmd/schoolconnect
+go vet -tags goolm ./...
+CGO_ENABLED=0 go build -tags goolm -o /tmp/schoolconnect ./cmd/schoolconnect
 /tmp/schoolconnect list
 /tmp/schoolconnect tool mein-portal search --query test
 ```
@@ -115,6 +115,6 @@ Ein Plugin pro PR gegen `main`. PR-Beschreibung: Plattform, Funktionen mit Beisp
 Checkliste:
 
 - [ ] nur `plugins/<id>/`, 1 Zeile `Register()`, 1 Zeile README
-- [ ] `go vet` grün, `list` zeigt das Plugin
+- [ ] `go vet -tags goolm` grün, `list` zeigt das Plugin
 - [ ] keine Credential-Params an Datenfunktionen
 - [ ] keine Secrets oder Echtdaten im Diff

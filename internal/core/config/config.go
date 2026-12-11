@@ -3,6 +3,7 @@ package config
 
 import (
 	"os"
+	"strings"
 )
 
 // Config ist die globale Anwendungskonfiguration.
@@ -17,6 +18,9 @@ type Config struct {
 	// Tenant-Headers (SC_TENANT_SHARED_SECRET): X-SC-Tenant-Sig muss dann
 	// HMAC-SHA256(secret, tenant) als Hex sein.
 	TenantSharedSecret string
+	// CORSOrigins erlaubt Browser-Frontends anderer Origins den Zugriff auf
+	// die REST-API (SC_CORS_ORIGINS, kommagetrennt, "*" = alle). Leer = aus.
+	CORSOrigins []string
 	// PluginSecrets hält rohe Credential-Strings je Plugin-ID,
 	// z.B. MEbis_TOKEN, SCHUELERPORTAL_USER ... (Plugins parsen selbst).
 	PluginSecrets map[string]string
@@ -29,6 +33,7 @@ func Load() Config {
 		RestAddr:           envOr("REST_ADDR", ":8080"),
 		RequireTenant:      envBool("SC_REQUIRE_TENANT", false),
 		TenantSharedSecret: os.Getenv("SC_TENANT_SHARED_SECRET"),
+		CORSOrigins:        envList("SC_CORS_ORIGINS"),
 		PluginSecrets:      map[string]string{},
 	}
 }
@@ -71,4 +76,15 @@ func envBool(key string, def bool) bool {
 	default:
 		return def
 	}
+}
+
+// envList liest eine kommagetrennte Liste (leere Einträge werden ignoriert).
+func envList(key string) []string {
+	var out []string
+	for _, part := range strings.Split(os.Getenv(key), ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

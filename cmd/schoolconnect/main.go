@@ -23,6 +23,7 @@ import (
 	"schoolconnect/internal/core/logging"
 
 	bycsdrive "schoolconnect/plugins/bycs-drive"
+	bycsmessenger "schoolconnect/plugins/bycs-messenger"
 	lernplanbayern "schoolconnect/plugins/lernplan-bayern"
 	"schoolconnect/plugins/mebis"
 	"schoolconnect/plugins/schuelerportal"
@@ -39,6 +40,7 @@ func main() {
 	rt.Register(schuelerportal.New(hc))
 	rt.Register(mebis.New(hc))
 	rt.Register(bycsdrive.New(hc))
+	rt.Register(bycsmessenger.New(hc))
 	rt.Register(lernplanbayern.New(hc))
 
 	if len(os.Args) > 1 {
@@ -47,9 +49,10 @@ func main() {
 			if cfg.RequireTenant {
 				rt.SetMultiTenant(true)
 			}
-			srv := rest.NewWithTenantPolicy(rt, log, cfg.RequireTenant, cfg.TenantSharedSecret)
+			srv := rest.NewWithTenantPolicy(rt, log, cfg.RequireTenant, cfg.TenantSharedSecret).
+				WithCORS(cfg.CORSOrigins)
 			addr := cfg.RestAddr
-			log.Info("REST listening", "addr", addr, "require_tenant", cfg.RequireTenant)
+			log.Info("REST listening", "addr", addr, "require_tenant", cfg.RequireTenant, "cors_origins", cfg.CORSOrigins)
 			fmt.Printf("REST: http://localhost%s/api  (z.B. /api/lernplan-bayern/search?query=Funktionen)\n", addr)
 			if err := http.ListenAndServe(addr, srv.Handler()); err != nil {
 				fmt.Fprintln(os.Stderr, "serve error:", err)

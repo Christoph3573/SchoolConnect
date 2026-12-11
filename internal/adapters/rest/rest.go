@@ -23,6 +23,8 @@ type Server struct {
 	requireTenant  bool
 	tenantSecret   string
 	allowSignature bool
+	corsOrigins    map[string]bool
+	corsAll        bool
 }
 
 // New erzeugt den Server (ohne Tenant-Pflicht — normale Einzelnutzung).
@@ -37,8 +39,52 @@ func NewWithTenantPolicy(rt *app.Runtime, log *slog.Logger, requireTenant bool, 
 	return &Server{rt: rt, log: log, requireTenant: requireTenant, tenantSecret: sharedSecret, allowSignature: sharedSecret != ""}
 }
 
+// WithCORS erlaubt Browser-Frontends der angegebenen Origins den Zugriff
+// ("*" = alle). Ohne Aufruf sendet der Server keine CORS-Header.
+func (s *Server) WithCORS(origins []string) *Server {
+	for _, o := range origins {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "*" {
+			s.corsAll = true
+		} else if o != "" {
+			if s.corsOrigins == nil {
+				s.corsOrigins = map[string]bool{}
+			}
+			s.corsOrigins[o] = true
+		}
+	}
+	return s
+}
+
 // Handler baut den mux: /api/<plugin>/<funktion> + /healthz + /api (Index).
 func (s *Server) Handler() http.Handler {
+	if s.corsAll || len(s.corsOrigins) > 0 {
+		return s.cors(s.mux())
+	}
+	return s.mux()
+}
+
+// cors beantwortet Preflights und setzt die Allow-Header für erlaubte Origins.
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && (s.corsAll || s.corsOrigins[origin]) {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Add("Vary", "Origin")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Content-Type, "+tenant.Header+", "+tenant.SigHeader)
+			h.Set("Access-Control-Max-Age", "600")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) mux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
