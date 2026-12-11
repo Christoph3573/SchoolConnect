@@ -121,7 +121,7 @@ MCP-Beispiel (`tools/call`):
 | Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
-| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `rooms`, `messages`, `verify-recovery` |
+| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Device-Login: `auth`/`auth-poll`) | `auth`, `auth-poll`, `status`, `logout`, `rooms`, `messages`, `download`, `verify-recovery` |
 
 ## ByCS Messenger (Device-Code + Matrix E2EE)
 
@@ -140,6 +140,17 @@ MCP-Beispiel (`tools/call`):
 # den Key-Backup-Schlüssel (verschlüsselt mit dem Pickle-Key) im Crypto-Store:
 /tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'wort1 wort2 wort3 wort4'
 ```
+
+Anhänge (Dateien, Bilder, Videos, Audio) erscheinen in `messages` unter `file` (`name`, `mimetype`, `size`, `encrypted`). Herunterladen und bei E2EE entschlüsseln (SHA-256 wird geprüft, Dateien werden mit 0600 gespeichert):
+
+```bash
+# eine Datei
+/tmp/schoolconnect tool bycs-messenger download --tenant 42 --room_id '!abc…' --event_id '$evt…' --ziel ~/Downloads/
+# alle Anhänge einer Verlaufsseite
+/tmp/schoolconnect tool bycs-messenger messages --tenant 42 --room_id '!abc…' --limit 100 --dateien ~/Downloads/messenger
+```
+
+Für REST/MCP liefert `download` mit `base64=true` den Inhalt als `content_base64`, statt auf der Server-Platte zu speichern.
 
 Danach liefert `messages` Klartext auch für den alten Verlauf: Fehlt für ein `m.room.encrypted`-Event der Raumschlüssel lokal, lädt das Plugin genau diese Session aus dem Key-Backup nach (`GET /room_keys/keys/{room}/{session}`), importiert sie und entschlüsselt erneut – wie der offizielle Web-Client. Ein Komplett-Import des Backups ist optional (`--full_import true`). Nicht entschlüsselbare Events tragen `decrypt_error`. Passphrase/Recovery-Key werden nie gespeichert.
 

@@ -123,8 +123,20 @@ func (p *Plugin) Functions() []domain.Function {
 				{Name: "room_id", Description: "Raum-ID aus rooms (z.B. !abc:matrix.messenger.bycs.de).", Required: true, Aliases: []string{"room", "raum"}},
 				{Name: "limit", Description: "Maximale Anzahl Nachrichten (Default 50, max. 500).", Default: "50"},
 				{Name: "from", Description: "Optionaler Pagination-Token aus der vorherigen Antwort (end).", Aliases: []string{"token"}},
+				{Name: "dateien", Description: "Optional: Ordner, in den alle Anhänge dieser Seite heruntergeladen (und entschlüsselt) werden.", Aliases: []string{"download_dir", "files_dir"}},
 			},
 			Handler: p.messages,
+		},
+		{
+			Name:        "download",
+			Description: "Anhang (Datei/Bild/Video/Audio) einer Nachricht herunterladen und bei E2EE entschlüsseln. event_id aus messages (Einträge mit file).",
+			Params: []domain.Param{
+				{Name: "room_id", Description: "Raum-ID der Nachricht.", Required: true, Aliases: []string{"room", "raum"}},
+				{Name: "event_id", Description: "Event-ID der Nachricht mit Anhang.", Required: true, Aliases: []string{"event"}},
+				{Name: "ziel", Description: "Zielpfad (Datei oder Ordner). Default: aktueller Ordner + Dateiname.", Aliases: []string{"output", "out"}},
+				{Name: "base64", Description: "true = Inhalt als content_base64 zurückgeben statt zu speichern (für REST/MCP).", Default: "false"},
+			},
+			Handler: p.download,
 		},
 		{
 			Name: "verify-recovery",
@@ -553,6 +565,7 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 
 	evts, derrs := ts.decryptEvents(ctx, id.RoomID(roomID), resp.Chunk)
 	chunk := make([]any, 0, len(evts))
+	items := make([]map[string]any, len(evts))
 	for i, evt := range evts {
 		decrypted := resp.Chunk[i].Type == event.EventEncrypted && derrs[i] == nil
 		decryptErr := decryptErrorReason(derrs[i])
@@ -582,7 +595,14 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 		if decryptErr != "" {
 			item["decrypt_error"] = decryptErr
 		}
+		if mi, ok := extractMedia(evt); ok {
+			item["file"] = mi.describe()
+		}
+		items[i] = item
 		chunk = append(chunk, item)
+	}
+	if dir := strings.TrimSpace(firstNonEmpty(args["dateien"], args["download_dir"], args["files_dir"])); dir != "" {
+		ts.downloadAll(ctx, dir, evts, items)
 	}
 	return map[string]any{
 		"room_id": roomID,
