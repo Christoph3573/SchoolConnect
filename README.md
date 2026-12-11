@@ -135,9 +135,13 @@ MCP-Beispiel (`tools/call`):
 # Räume/Verlauf:
 /tmp/schoolconnect tool bycs-messenger rooms --tenant 42
 /tmp/schoolconnect tool bycs-messenger messages --tenant 42 --room_id '!abc:matrix.messenger.bycs.de' --limit 50
-# Gerät per Recovery-Key verifizieren (inkl. best-effort Key-Backup-Import):
-/tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'EsTE s92N …'
+# Einmalig: Secret Storage entsperren – mit der Sicherheits-Passphrase (die Wörter
+# aus dem ByCS Messenger) oder dem Recovery-Key. Verifiziert das Gerät und speichert
+# den Key-Backup-Schlüssel (verschlüsselt mit dem Pickle-Key) im Crypto-Store:
+/tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'wort1 wort2 wort3 wort4'
 ```
+
+Danach liefert `messages` Klartext auch für den alten Verlauf: Fehlt für ein `m.room.encrypted`-Event der Raumschlüssel lokal, lädt das Plugin genau diese Session aus dem Key-Backup nach (`GET /room_keys/keys/{room}/{session}`), importiert sie und entschlüsselt erneut – wie der offizielle Web-Client. Ein Komplett-Import des Backups ist optional (`--full_import true`). Nicht entschlüsselbare Events tragen `decrypt_error`. Passphrase/Recovery-Key werden nie gespeichert.
 
 REST identisch: `POST /api/bycs-messenger/auth`, `POST /api/bycs-messenger/auth-poll`, `GET /api/bycs-messenger/rooms`, `GET /api/bycs-messenger/messages?room_id=…` — jeweils mit `X-SC-Tenant`-Header. Der Login fordert `urn:matrix:client:api:*` plus eine pro Login erzeugte `urn:matrix:client:device:<id>` an; ohne diese Scopes liefert MAS keinen als Matrix-Token nutzbaren Access-Token bzw. keine `device_id`.
 

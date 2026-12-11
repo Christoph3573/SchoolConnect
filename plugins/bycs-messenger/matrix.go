@@ -50,16 +50,19 @@ type pendingAuth struct {
 // storedSession ist der persistente Zustand eines Tenants
 // (<config>/bycs-messenger/<tenant>/session.json, 0600).
 type storedSession struct {
-	Homeserver   string       `json:"homeserver,omitempty"`
-	MasBase      string       `json:"mas_base,omitempty"`
-	ClientID     string       `json:"client_id,omitempty"`
-	UserID       string       `json:"user_id,omitempty"`
-	DeviceID     string       `json:"device_id,omitempty"`
-	AccessToken  string       `json:"access_token,omitempty"`
-	RefreshToken string       `json:"refresh_token,omitempty"`
-	ExpiresAt    time.Time    `json:"expires_at,omitempty"`
-	Verified     bool         `json:"verified,omitempty"`
-	Pending      *pendingAuth `json:"pending,omitempty"`
+	Homeserver   string    `json:"homeserver,omitempty"`
+	MasBase      string    `json:"mas_base,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
+	UserID       string    `json:"user_id,omitempty"`
+	DeviceID     string    `json:"device_id,omitempty"`
+	AccessToken  string    `json:"access_token,omitempty"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	Verified     bool      `json:"verified,omitempty"`
+	// BackupVersion ist die verifizierte Key-Backup-Version; der zugehörige
+	// Privatschlüssel liegt verschlüsselt im Crypto-Store (crypto_secrets).
+	BackupVersion string       `json:"backup_version,omitempty"`
+	Pending       *pendingAuth `json:"pending,omitempty"`
 }
 
 // tenantSession hält die laufende Matrix-Session (Client + Crypto-Store +
@@ -77,6 +80,9 @@ type tenantSession struct {
 	rawDB  *sql.DB
 	store  *crypto.SQLCryptoStore
 	state  *sqlstatestore.SQLStateStore
+
+	backupKey     *backup.MegolmBackupKey
+	backupVersion id.KeyBackupVersion
 
 	cancel   context.CancelFunc
 	syncDone chan struct{}
@@ -262,6 +268,7 @@ func (p *Plugin) startLocked(ctx context.Context, ts *tenantSession, s storedSes
 		ts.closeDB()
 		return coreerrors.Wrap(coreerrors.CodeInternal, pluginID, "olm-account laden fehlgeschlagen", err)
 	}
+	ts.loadBackupKey(ctx, s.BackupVersion)
 	if !mach.GetAccount().Shared {
 		// Fehler sind hier nicht fatal: Räume/Verlauf funktionieren auch
 		// ohne sofortiges Key-Sharing; der Sync versucht es erneut.
@@ -374,6 +381,8 @@ func (ts *tenantSession) close() {
 	ts.closeDB()
 	ts.client = nil
 	ts.mach = nil
+	ts.backupKey = nil
+	ts.backupVersion = ""
 	ts.cancel = nil
 	ts.syncDone = nil
 	ts.synced = nil
@@ -489,38 +498,12 @@ func isBadRecoveryKey(err error) bool {
 		ssss.ErrInvalidRecoveryKey,
 		ssss.ErrNoDefaultKeyID,
 		ssss.ErrCorruptedKeyMetadata,
+		ssss.ErrNoPassphrase,
+		ssss.ErrUnsupportedPassphraseAlgorithm,
 	} {
 		if errors.Is(err, target) {
 			return true
 		}
 	}
 	return false
-}
-
-// importBackupKey holt den Megolm-Backup-Schlüssel best effort aus SSSS und
-// importiert das aktuelle Key-Backup.
-func importBackupKey(ctx context.Context, mach *crypto.OlmMachine, recoveryKey string) bool {
-	if mach == nil || mach.SSSS == nil {
-		return false
-	}
-	keyID, keyData, err := mach.SSSS.GetDefaultKeyData(ctx)
-	if err != nil || keyData == nil {
-		return false
-	}
-	ssssKey, err := keyData.VerifyRecoveryKey(keyID, recoveryKey)
-	if err != nil {
-		return false
-	}
-	raw, err := mach.SSSS.GetDecryptedAccountData(ctx, event.AccountDataMegolmBackupKey, ssssKey)
-	if err != nil || len(raw) == 0 {
-		return false
-	}
-	backupKey, err := backup.MegolmBackupKeyFromBytes(raw)
-	if err != nil {
-		return false
-	}
-	if _, err := mach.DownloadAndStoreLatestKeyBackup(ctx, backupKey); err != nil {
-		return false
-	}
-	return true
 }

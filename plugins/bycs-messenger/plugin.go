@@ -126,10 +126,13 @@ func (p *Plugin) Functions() []domain.Function {
 			Handler: p.messages,
 		},
 		{
-			Name:        "verify-recovery",
-			Description: "Gerät mit dem Recovery-Key verifizieren; importiert danach best effort den Megolm-Backup-Schlüssel.",
+			Name: "verify-recovery",
+			Description: "Secret Storage mit der Sicherheits-Passphrase (die Wörter aus dem ByCS Messenger) oder dem Recovery-Key entsperren: " +
+				"Gerät per Cross-Signing verifizieren und den Key-Backup-Schlüssel lokal speichern. Danach lädt messages fehlende Schlüssel gezielt aus dem Backup.",
 			Params: []domain.Param{
-				{Name: "key", Description: "Recovery-Key (Base58, z.B. EsTE s92N …).", Required: true, Aliases: []string{"recovery_key", "schluessel", "recovery-key"}},
+				{Name: "key", Description: "Sicherheits-Passphrase (exakt wie eingerichtet, inkl. Leerzeichen) oder Recovery-Key (Base58, z.B. EsTE s92N …).", Required: true, Secret: true,
+					Aliases: []string{"passphrase", "recovery_key", "schluessel", "recovery-key", "phrase"}},
+				{Name: "full_import", Description: "true = komplettes Key-Backup sofort importieren (mehrere MB); Default: Schlüssel bei Bedarf nachladen.", Default: "false"},
 			},
 			Handler: p.verifyRecovery,
 		},
@@ -332,6 +335,7 @@ func (p *Plugin) status(ctx context.Context, _ map[string]string) (any, error) {
 		"authenticated": s.AccessToken != "" && s.UserID != "" && s.DeviceID != "" &&
 			(s.RefreshToken != "" || s.ExpiresAt.IsZero() || time.Now().Before(s.ExpiresAt)),
 		"verified":  s.Verified,
+		"backup":    s.BackupVersion != "",
 		"user_id":   s.UserID,
 		"device_id": s.DeviceID,
 	}
@@ -461,8 +465,11 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	if ts.client == nil || ts.mach == nil {
 		return nil, errNotAuthenticated
 	}
-	// Ersten Sync abwarten, damit To-Device-Room-Keys ankommen.
-	ts.waitSynced(ctx, 5*time.Second)
+	// Ohne Backup-Schlüssel kommen Room-Keys nur per Sync (To-Device);
+	// mit Backup-Schlüssel werden fehlende Keys gezielt nachgeladen.
+	if ts.backupKey == nil {
+		ts.waitSynced(ctx, 5*time.Second)
+	}
 
 	resp, err := ts.client.Messages(ctx, id.RoomID(roomID), strings.TrimSpace(args["from"]), "",
 		mautrix.DirectionBackward, nil, limit)
@@ -471,13 +478,19 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	}
 
 	chunk := make([]any, 0, len(resp.Chunk))
+	tried := map[id.SessionID]bool{}
 	for _, evt := range resp.Chunk {
 		decrypted := false
+		decryptErr := ""
 		if evt.Type == event.EventEncrypted {
-			_ = evt.Content.ParseRaw(evt.Type)
-			if dec, derr := ts.mach.DecryptMegolmEvent(ctx, evt); derr == nil {
+			if evt.RoomID == "" {
+				evt.RoomID = id.RoomID(roomID)
+			}
+			if dec, derr := ts.decryptEvent(ctx, evt, tried); derr == nil {
 				evt = dec
 				decrypted = true
+			} else {
+				decryptErr = decryptErrorReason(derr)
 			}
 		}
 		if evt.StateKey != nil {
@@ -493,7 +506,7 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 		if evtRoom == "" {
 			evtRoom = roomID
 		}
-		chunk = append(chunk, map[string]any{
+		item := map[string]any{
 			"event_id":  evt.ID.String(),
 			"room_id":   evtRoom,
 			"sender":    evt.Sender.String(),
@@ -502,7 +515,11 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 			"msgtype":   msgtype,
 			"body":      body,
 			"decrypted": decrypted,
-		})
+		}
+		if decryptErr != "" {
+			item["decrypt_error"] = decryptErr
+		}
+		chunk = append(chunk, item)
 	}
 	return map[string]any{
 		"room_id": roomID,
@@ -512,18 +529,23 @@ func (p *Plugin) messages(ctx context.Context, args map[string]string) (any, err
 	}, nil
 }
 
-// verifyRecovery verifiziert das Gerät per Recovery-Key und importiert
-// best effort den Megolm-Backup-Schlüssel aus SSSS.
+// verifyRecovery entsperrt Secret Storage mit Passphrase oder Recovery-Key,
+// verifiziert das Gerät (Cross-Signing) und speichert den Backup-Schlüssel.
+// Passphrase/Recovery-Key selbst werden nie gespeichert.
 func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (any, error) {
 	t, err := requireTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
-	key := strings.TrimSpace(firstNonEmpty(args["key"], args["recovery_key"], args["schluessel"], args["recovery-key"]))
-	if key == "" {
+	// Nur äußere Leerzeichen entfernen: die Passphrase ist wortgenau.
+	input := strings.TrimSpace(firstNonEmpty(args["key"], args["passphrase"], args["recovery_key"],
+		args["schluessel"], args["recovery-key"], args["phrase"]))
+	if input == "" {
 		return nil, coreerrors.New(coreerrors.CodeBadRequest, pluginID,
-			`missing required param "key" (Recovery-Key)`)
+			`missing required param "key" (Passphrase oder Recovery-Key)`)
 	}
+	fullImport, _ := strconv.ParseBool(strings.TrimSpace(args["full_import"]))
+
 	ts, err := p.ensureSession(ctx)
 	if err != nil {
 		return nil, err
@@ -533,26 +555,63 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 	if ts.mach == nil {
 		return nil, errNotAuthenticated
 	}
-	ts.waitSynced(ctx, 5*time.Second)
 
-	if err := ts.mach.VerifyWithRecoveryKey(ctx, key); err != nil {
+	key, kind, err := resolveSSSSKey(ctx, ts.mach, input)
+	if err != nil {
 		if isBadRecoveryKey(err) {
 			return nil, coreerrors.New(coreerrors.CodeUnauthorized, pluginID,
-				"recovery key ungültig oder passt nicht zum Konto")
+				"passphrase/recovery key falsch oder passt nicht zum Konto")
 		}
-		return nil, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID,
-			"verifizierung mit recovery key fehlgeschlagen", err)
+		return nil, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID, "secret storage nicht lesbar", err)
 	}
-	// Best effort: Backup-Schlüssel aus SSSS holen und Key-Backup importieren.
-	importBackupKey(ctx, ts.mach, key)
+
+	out := map[string]any{"key_type": kind}
+
+	// 1) Gerät verifizieren (wie Element: Self-Signing-Key signiert das Gerät).
+	verified := true
+	if verr := ts.mach.FetchCrossSigningKeysFromSSSS(ctx, key); verr != nil {
+		verified = false
+		out["verify_error"] = truncateBody([]byte(verr.Error()))
+	} else if verr := ts.mach.SignOwnDevice(ctx, ts.mach.OwnIdentity()); verr != nil {
+		verified = false
+		out["verify_error"] = truncateBody([]byte(verr.Error()))
+	} else {
+		_ = ts.mach.SignOwnMasterKey(ctx)
+	}
+	out["verified"] = verified
+
+	// 2) Key-Backup entsperren (das ist, was alten Verlauf lesbar macht).
+	info, berr := p.unlockBackup(ctx, ts, key)
+	if berr != nil {
+		out["backup"] = false
+		out["backup_error"] = truncateBody([]byte(berr.Error()))
+	} else {
+		out["backup"] = true
+		out["backup_version"] = string(info.Version)
+		out["backup_keys"] = info.Count
+		if fullImport {
+			if ierr := ts.mach.GetAndStoreKeyBackup(ctx, info.Version, ts.backupKey); ierr != nil {
+				out["import_error"] = truncateBody([]byte(ierr.Error()))
+			} else {
+				out["imported"] = true
+			}
+		}
+	}
+	if !verified && berr != nil {
+		return nil, coreerrors.Wrap(coreerrors.CodeUpstream, pluginID,
+			"weder verifizierung noch key-backup möglich", berr)
+	}
 
 	ts.sessMu.Lock()
-	ts.sess.Verified = true
+	ts.sess.Verified = ts.sess.Verified || verified
+	if berr == nil {
+		ts.sess.BackupVersion = string(info.Version)
+	}
 	s := ts.sess
 	ts.sessMu.Unlock()
 	_ = p.saveSession(t, s)
 
-	return map[string]any{"verified": true}, nil
+	return out, nil
 }
 
 // --- Hilfen ---
