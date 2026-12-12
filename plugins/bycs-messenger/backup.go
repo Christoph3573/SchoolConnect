@@ -43,18 +43,39 @@ func resolveSSSSKey(ctx context.Context, mach *crypto.OlmMachine, input string) 
 	if err != nil {
 		return nil, "", err
 	}
-	key, rerr := keyData.VerifyRecoveryKey(keyID, input)
-	if rerr == nil || (errors.Is(rerr, ssss.ErrUnverifiableKey) && key != nil) {
-		return key, keyKindRecoveryKey, nil
+	var lastErr error
+	for _, candidate := range keyCandidates(input) {
+		key, rerr := keyData.VerifyRecoveryKey(keyID, candidate)
+		if rerr == nil || (errors.Is(rerr, ssss.ErrUnverifiableKey) && key != nil) {
+			return key, keyKindRecoveryKey, nil
+		}
+		lastErr = rerr
+		if keyData.Passphrase == nil {
+			continue
+		}
+		key, perr := keyData.VerifyPassphrase(keyID, candidate)
+		if perr == nil {
+			return key, keyKindPassphrase, nil
+		}
+		lastErr = perr
 	}
-	if keyData.Passphrase == nil {
-		return nil, "", rerr
+	return nil, "", lastErr
+}
+
+// keyCandidates liefert die Eingabevarianten für die SSSS-Prüfung. Der
+// 4-Wort-Schlüssel besteht aus vier Wörtern, die der ByCS-Client mit einem
+// Leerzeichen verbindet; beim Einfügen entstehen leicht doppelte Leerzeichen
+// oder Zeilenumbrüche. Deshalb wird zusätzlich eine Variante mit auf einzelne
+// Leerzeichen normalisierten Wortabständen geprüft. Die unveränderte Eingabe
+// bleibt erste Wahl, damit eine Passphrase mit absichtlichen Leerzeichen
+// weiterhin exakt funktioniert.
+func keyCandidates(input string) []string {
+	raw := strings.TrimSpace(input)
+	candidates := []string{raw}
+	if collapsed := strings.Join(strings.Fields(raw), " "); collapsed != raw {
+		candidates = append(candidates, collapsed)
 	}
-	key, perr := keyData.VerifyPassphrase(keyID, input)
-	if perr != nil {
-		return nil, "", perr
-	}
-	return key, keyKindPassphrase, nil
+	return candidates
 }
 
 // unlockBackup holt den Backup-Privatschlüssel aus SSSS, prüft ihn gegen die
