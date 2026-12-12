@@ -59,6 +59,9 @@ func TestBuildFoldersTree(t *testing.T) {
 					map[string]any{"type": "m.tag", "content": map[string]any{"tags": map[string]any{"m.lowpriority": map[string]any{}}}},
 				}}},
 				"!dm": map[string]any{
+					"state": map[string]any{"events": []any{
+						state("m.room.member", "@lehrer:x", map[string]any{"membership": "join", "displayname": "Julian Traetow"}),
+					}},
 					"summary":  map[string]any{"m.heroes": []any{"@lehrer:x"}, "m.joined_member_count": 2},
 					"timeline": map[string]any{"events": []any{msg(300)}},
 					"account_data": map[string]any{"events": []any{
@@ -120,6 +123,12 @@ func TestBuildFoldersTree(t *testing.T) {
 	dms := out["direct"].([]*folderNode)
 	if len(dms) != 1 || dms[0].Kind != "direct" || dms[0].Heroes[0] != "@lehrer:x" || dms[0].Members != 2 {
 		t.Fatalf("direktnachrichten falsch: %s", dump(t, dms))
+	}
+	if dms[0].Name != "Julian Traetow" {
+		t.Fatalf("DM-Name nicht aus m.room.member: %q", dms[0].Name)
+	}
+	if dms[0].MemberNames["@lehrer:x"] != "Julian Traetow" {
+		t.Fatalf("member_names fehlt: %s", dump(t, dms[0].MemberNames))
 	}
 	if fav := out["favourites"].([]string); len(fav) != 1 || fav[0] != "!dm" {
 		t.Fatalf("favoriten falsch: %v", fav)

@@ -182,7 +182,7 @@ Alle drei Funktionen stehen wie jede Funktion automatisch als REST-Endpunkt (`/a
 
 | Funktion | Zweck | Wichtige Parameter | Antwort |
 |---|---|---|---|
-| `folders` | Ordnerstruktur wie im Messenger: Spaces (Schule → Klasse/Kurs → Räume) als Baum, Räume ohne Space, Direktnachrichten, Favoriten, Niedrige Priorität, Einladungen | – | `{spaces[{id,kind,name,children[…]}], rooms[], direct[], favourites[], low_priority[], invites[]}`; Knoten mit `unread`, `highlights`, `last_activity`, `encrypted`, `joined` |
+| `folders` | Ordnerstruktur wie im Messenger: Spaces (Schule → Klasse/Kurs → Räume) als Baum, Räume ohne Space, Direktnachrichten, Favoriten, Niedrige Priorität, Einladungen | – | `{spaces[{id,kind,name,children[…]}], rooms[], direct[], favourites[], low_priority[], invites[]}`; Knoten mit `unread`, `highlights`, `last_activity`, `encrypted`, `joined`, `heroes` und `member_names` (Hero-ID → Anzeigename aus `m.room.member`; DMs ohne `m.room.name` erhalten daraus ihren `name`, z. B. „Julian Traetow“) |
 | `receive` | Long-Poll auf neue Ereignisse (Nachrichten, Bearbeitungen, Reaktionen, Löschungen, Mitgliederwechsel), entschlüsselt | `since` (Cursor), `timeout` (ms, max 55000), `room_id` (optional) | `{next_batch, events[…], limited[{room_id,prev_batch}], invites[], left[]}` |
 | `send` | Text (optional `html`, `reply_to`) und/oder Datei senden; in E2EE-Räumen Megolm-verschlüsselt, Datei AES-verschlüsselt | `room_id`, `text`, `html`, `reply_to`, `datei` (Pfad) **oder** `datei_base64` + `dateiname`, `mimetype`, `txn_id` | `{room_id, encrypted, sent[{event_id, kind}]}` |
 

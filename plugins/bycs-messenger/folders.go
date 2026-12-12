@@ -2,6 +2,7 @@ package bycsmessenger
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -14,33 +15,38 @@ import (
 // Klassen/Kurse → Räume) plus Element-Sektionen (Direktnachrichten,
 // Favoriten, Niedrige Priorität über m.direct / m.tag).
 
-// foldersFilter: Raum-Metadaten inkl. Space-Beziehungen, Tags und m.direct;
-// keine Mitglieder, nur das letzte Nachrichten-Event (Sortierung).
+// foldersFilter: Raum-Metadaten inkl. Space-Beziehungen, Tags und m.direct.
+// m.room.member ist nötig, damit der Server bei lazy-loading die
+// Mitgliedschaften der Heroes (Anzeigenamen für Räume ohne m.room.name,
+// insbesondere Direktnachrichten) mitliefert. Timeline auf das letzte
+// Nachrichten-Event begrenzt (Sortierung).
 const foldersFilter = `{"presence":{"types":[]},"account_data":{"types":["m.direct"]},` +
 	`"room":{"state":{"types":["m.room.create","m.room.name","m.room.topic","m.room.avatar","m.room.encryption",` +
-	`"m.room.canonical_alias","m.space.child","m.space.parent"],"lazy_load_members":true},` +
+	`"m.room.canonical_alias","m.room.member","m.space.child","m.space.parent"],"lazy_load_members":true},` +
 	`"timeline":{"limit":1,"types":["m.room.message","m.room.encrypted","m.sticker"]},` +
 	`"ephemeral":{"types":[]},"account_data":{"types":["m.tag"]},"include_leave":false}}`
 
 // folderNode ist ein Raum oder Space im Baum.
 type folderNode struct {
-	ID           string        `json:"id"`
-	Kind         string        `json:"kind"` // space | room | direct
-	Name         string        `json:"name"`
-	Topic        string        `json:"topic,omitempty"`
-	AvatarURL    string        `json:"avatar_url,omitempty"`
-	Joined       bool          `json:"joined"`
-	Encrypted    bool          `json:"encrypted,omitempty"`
-	Tags         []string      `json:"tags,omitempty"`
-	Heroes       []string      `json:"heroes,omitempty"`
-	Members      int           `json:"members,omitempty"`
-	Unread       int           `json:"unread,omitempty"`
-	Highlights   int           `json:"highlights,omitempty"`
-	LastActivity int64         `json:"last_activity,omitempty"`
-	Children     []*folderNode `json:"children,omitempty"`
+	ID           string            `json:"id"`
+	Kind         string            `json:"kind"` // space | room | direct
+	Name         string            `json:"name"`
+	Topic        string            `json:"topic,omitempty"`
+	AvatarURL    string            `json:"avatar_url,omitempty"`
+	Joined       bool              `json:"joined"`
+	Encrypted    bool              `json:"encrypted,omitempty"`
+	Tags         []string          `json:"tags,omitempty"`
+	Heroes       []string          `json:"heroes,omitempty"`
+	MemberNames  map[string]string `json:"member_names,omitempty"` // Hero-ID → Displayname (m.room.member)
+	Members      int               `json:"members,omitempty"`
+	Unread       int               `json:"unread,omitempty"`
+	Highlights   int               `json:"highlights,omitempty"`
+	LastActivity int64             `json:"last_activity,omitempty"`
+	Children     []*folderNode     `json:"children,omitempty"`
 
-	children []string // Kind-IDs aus m.space.child (nur Spaces)
-	parents  []string // m.space.parent
+	children    []string          // Kind-IDs aus m.space.child (nur Spaces)
+	parents     []string          // m.space.parent
+	memberNames map[string]string // alle gesehenen m.room.member-Displaynames
 }
 
 // folders liefert die Ordnerstruktur: Spaces als Baum, Räume ohne Space,
@@ -257,6 +263,15 @@ func folderNodeFromSync(roomID id.RoomID, jr *mautrix.SyncJoinedRoom, isDirect b
 				n.AvatarURL, _ = evt.Content.Raw["url"].(string)
 			case event.StateEncryption.Type:
 				n.Encrypted = true
+			case event.StateMember.Type:
+				// Lazy-loading liefert die Mitgliedschaften der Heroes für
+				// Räume ohne Namen (v. a. Direktnachrichten) mit.
+				if dn, _ := evt.Content.Raw["displayname"].(string); dn != "" && *evt.StateKey != "" {
+					if n.memberNames == nil {
+						n.memberNames = map[string]string{}
+					}
+					n.memberNames[*evt.StateKey] = dn
+				}
 			case event.StateCanonicalAlias.Type:
 				alias, _ = evt.Content.Raw["alias"].(string)
 			case event.StateSpaceChild.Type:
@@ -295,6 +310,23 @@ func folderNodeFromSync(roomID id.RoomID, jr *mautrix.SyncJoinedRoom, isDirect b
 	for _, h := range jr.Summary.Heroes {
 		n.Heroes = append(n.Heroes, h.String())
 	}
+	// Anzeigenamen der Heroes aus den m.room.member-Events (siehe Filter).
+	if len(n.Heroes) > 0 && len(n.memberNames) > 0 {
+		names := map[string]string{}
+		for _, h := range n.Heroes {
+			if dn := n.memberNames[h]; dn != "" {
+				names[h] = dn
+			}
+		}
+		if len(names) > 0 {
+			n.MemberNames = names
+			// DMs haben oft keinen m.room.name; dann den Namen aus den
+			// Displaynames bilden (wie der Messenger/Client es täte).
+			if isDirect && strings.TrimSpace(n.Name) == "" {
+				n.Name = directDisplayName(n.Heroes, names)
+			}
+		}
+	}
 	if jr.Summary.JoinedMemberCount != nil {
 		n.Members = *jr.Summary.JoinedMemberCount
 	}
@@ -303,6 +335,39 @@ func folderNodeFromSync(roomID id.RoomID, jr *mautrix.SyncJoinedRoom, isDirect b
 		n.Highlights = jr.UnreadNotifications.HighlightCount
 	}
 	return n
+}
+
+// directDisplayName bildet aus den Hero-Displaynames einen DM-Namen
+// ("Julian Traetow", bei mehreren "Julian Traetow +2"). Fehlt ein
+// Displayname, dient der lokale Teil der User-ID als Fallback.
+func directDisplayName(heroes []string, names map[string]string) string {
+	parts := make([]string, 0, len(heroes))
+	for _, h := range heroes {
+		name := strings.TrimSpace(names[h])
+		if name == "" {
+			name = userLocalpart(h)
+		}
+		if name != "" {
+			parts = append(parts, name)
+		}
+	}
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	default:
+		return fmt.Sprintf("%s +%d", parts[0], len(parts)-1)
+	}
+}
+
+// userLocalpart liefert "@julian:bycs.de" → "julian".
+func userLocalpart(userID string) string {
+	s := strings.TrimPrefix(userID, "@")
+	if i := strings.IndexByte(s, ':'); i >= 0 {
+		s = s[:i]
+	}
+	return s
 }
 
 // directRooms liest m.direct (Benutzer → Räume) als Raum-Set.
