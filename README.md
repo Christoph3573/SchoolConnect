@@ -182,7 +182,8 @@ Alle drei Funktionen stehen wie jede Funktion automatisch als REST-Endpunkt (`/a
 
 | Funktion | Zweck | Wichtige Parameter | Antwort |
 |---|---|---|---|
-| `folders` | Ordnerstruktur wie im Messenger: Spaces (Schule → Klasse/Kurs → Räume) als Baum, Räume ohne Space, Direktnachrichten, Favoriten, Niedrige Priorität, Einladungen | – | `{spaces[{id,kind,name,children[…]}], rooms[], direct[], favourites[], low_priority[], invites[]}`; Knoten mit `unread`, `highlights`, `last_activity`, `encrypted`, `joined`, `heroes` und `member_names` (Hero-ID → Anzeigename aus `m.room.member`; DMs ohne `m.room.name` erhalten daraus ihren `name`, z. B. „Julian Traetow“) |
+| `folders` | Ordnerstruktur wie im Messenger: Spaces (Schule → Klasse/Kurs → Räume) als Baum, Räume ohne Space, Direktnachrichten, Favoriten, Niedrige Priorität, Einladungen | – | `{spaces[{id,kind,name,children[…]}], rooms[], direct[], favourites[], low_priority[], invites[]}`; Knoten mit `unread`, `highlights`, `last_activity`, `last_event_id`, `encrypted`, `joined`, `heroes` und `member_names` (Hero-ID → Anzeigename aus `m.room.member`; DMs ohne `m.room.name` erhalten daraus ihren `name`, z. B. „Julian Traetow“) |
+| `read` | Raum als gelesen markieren: Read Receipt (`m.read`) und Fully-Read-Marker für das neueste bzw. angegebene Event; senkt `unread`/`highlights` beim nächsten `folders`-Sync | `room_id`, optional `event_id` | `{room_id, event_id, read, fully_read}` |
 | `receive` | Long-Poll auf neue Ereignisse (Nachrichten, Bearbeitungen, Reaktionen, Löschungen, Mitgliederwechsel), entschlüsselt | `since` (Cursor), `timeout` (ms, max 55000), `room_id` (optional) | `{next_batch, events[…], limited[{room_id,prev_batch}], invites[], left[]}` |
 | `send` | Text (optional `html`, `reply_to`) und/oder Datei senden; in E2EE-Räumen Megolm-verschlüsselt, Datei AES-verschlüsselt | `room_id`, `text`, `html`, `reply_to`, `datei` (Pfad) **oder** `datei_base64` + `dateiname`, `mimetype`, `txn_id` | `{room_id, encrypted, sent[{event_id, kind}]}` |
 
@@ -200,7 +201,11 @@ curl -s $H -X POST localhost:8080/api/bycs-messenger/send \
   -d '{"room_id":"!abc…","text":"Hallo","txn_id":"ui-123"}'
 curl -s $H -X POST localhost:8080/api/bycs-messenger/send \
   -d '{"room_id":"!abc…","datei_base64":"JVBERi0…","dateiname":"Brief.pdf"}'
+curl -s $H -X POST localhost:8080/api/bycs-messenger/read \
+  -d '{"room_id":"!abc…","event_id":"$evt…"}'                              # als gelesen markieren
 ```
+
+`read` ohne `event_id` nimmt automatisch das neueste Event des Raums. Danach liefert der nächste `folders`-Sync für diesen Raum `unread`/`highlights` ohne die quittierten Benachrichtigungen.
 
 `next_batch` immer aus der letzten Antwort weiterreichen; pro Tenant sollte nur **eine** `receive`-Schleife laufen (der Server bestätigt mit jedem `since` die zugestellten Raumschlüssel). Bei `limited` lädt das Frontend die Lücke über `messages?from=<prev_batch>`. `txn_id` macht Wiederholungen nach Netzfehlern idempotent. Beim Senden in E2EE-Räumen wird die Megolm-Session automatisch rotiert, wenn jemand den Raum verlassen hat oder ein neues Gerät dazukam.
 

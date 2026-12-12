@@ -42,6 +42,8 @@ type fakeChat struct {
 	timeline   []map[string]any // noch nicht abgeholte Raum-Events
 	sent       []map[string]any // alle gesendeten Raum-Events
 	uploads    [][]byte
+	receipts   map[string]id.EventID // roomID → zuletzt quittiertes Event
+	readMarker []map[string]any      // Bodies von /read_markers
 	encrypted  bool
 	members    []id.UserID
 	seq        int
@@ -54,6 +56,7 @@ func newFakeChat(t *testing.T) *fakeChat {
 		deviceKeys: map[id.UserID]map[id.DeviceID]json.RawMessage{},
 		otks:       map[id.UserID]map[id.DeviceID]map[string]json.RawMessage{},
 		toDevice:   map[id.UserID][]map[string]any{},
+		receipts:   map[string]id.EventID{},
 		encrypted:  true,
 		members:    []id.UserID{meUser, bobUser},
 	}
@@ -163,6 +166,24 @@ func (f *fakeChat) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		write(map[string]any{"chunk": chunk})
+	case strings.Contains(path, "/rooms/"+testRoom.String()+"/messages"):
+		evt := map[string]any{
+			"type": "m.room.message", "sender": meUser, "event_id": "$latest",
+			"origin_server_ts": 1700000000000, "content": map[string]any{"msgtype": "m.text", "body": "x"},
+		}
+		if len(f.sent) > 0 {
+			evt = f.sent[len(f.sent)-1]
+		}
+		write(map[string]any{"start": "s", "end": "e", "chunk": []any{evt}})
+	case strings.Contains(path, "/rooms/"+testRoom.String()+"/receipt/"):
+		parts := strings.Split(path, "/")
+		f.receipts[testRoom.String()] = id.EventID(parts[len(parts)-1])
+		write(map[string]any{})
+	case strings.HasSuffix(path, "/rooms/"+testRoom.String()+"/read_markers"):
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		f.readMarker = append(f.readMarker, req)
+		write(map[string]any{})
 	case strings.HasSuffix(path, "/upload"):
 		f.uploads = append(f.uploads, body)
 		write(map[string]any{"content_uri": fmt.Sprintf("mxc://messenger.bycs.de/up%d", len(f.uploads))})

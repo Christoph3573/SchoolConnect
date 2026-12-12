@@ -199,6 +199,16 @@ func (p *Plugin) Functions() []domain.Function {
 			Handler: p.folders,
 		},
 		{
+			Name: "read",
+			Description: "Raum als gelesen markieren (Read Receipt): ohne event_id wird das neueste Event genommen. " +
+				"Senkt beim nächsten folders-Sync unread/highlights und beendet weitere Benachrichtigungen.",
+			Params: []domain.Param{
+				{Name: "room_id", Description: "Raum-ID (aus rooms/folders).", Required: true, Aliases: []string{"room", "raum"}},
+				{Name: "event_id", Description: "Optional: bis zu diesem Event als gelesen markieren (Default: neuestes Event des Raums).", Aliases: []string{"event"}},
+			},
+			Handler: p.read,
+		},
+		{
 			Name: "verify-recovery",
 			Description: "Secret Storage mit der Sicherheits-Passphrase (die Wörter aus dem ByCS Messenger) oder dem Recovery-Key entsperren: " +
 				"Gerät per Cross-Signing verifizieren und den Key-Backup-Schlüssel lokal speichern. Danach lädt messages fehlende Schlüssel gezielt aus dem Backup.",

@@ -42,6 +42,7 @@ type folderNode struct {
 	Unread       int               `json:"unread,omitempty"`
 	Highlights   int               `json:"highlights,omitempty"`
 	LastActivity int64             `json:"last_activity,omitempty"`
+	LastEventID  string            `json:"last_event_id,omitempty"`
 	Children     []*folderNode     `json:"children,omitempty"`
 
 	children    []string          // Kind-IDs aus m.space.child (nur Spaces)
@@ -245,8 +246,11 @@ func folderNodeFromSync(roomID id.RoomID, jr *mautrix.SyncJoinedRoom, isDirect b
 	apply := func(evts []*event.Event) {
 		for _, evt := range evts {
 			if evt.StateKey == nil {
-				if evt.Timestamp > n.LastActivity {
+				if evt.Timestamp >= n.LastActivity {
 					n.LastActivity = evt.Timestamp
+					if evt.ID != "" {
+						n.LastEventID = evt.ID.String()
+					}
 				}
 				continue
 			}

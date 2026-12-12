@@ -112,6 +112,9 @@ func TestBuildFoldersTree(t *testing.T) {
 	if mathe.ID != "!mathe" || !mathe.Encrypted || mathe.Unread != 3 || mathe.Highlights != 1 || mathe.LastActivity != 200 {
 		t.Fatalf("mathe falsch: %s", dump(t, mathe))
 	}
+	if mathe.LastEventID != "$m" {
+		t.Fatalf("last_event_id fehlt: %q", mathe.LastEventID)
+	}
 	if physik.ID != "!physik" {
 		t.Fatalf("raum mit m.space.parent fehlt im space: %s", dump(t, klasse.Children))
 	}
