@@ -209,6 +209,17 @@ func (p *Plugin) Functions() []domain.Function {
 			},
 			Handler: p.verifyRecovery,
 		},
+		{
+			Name: "wortliste",
+			Description: "Wörterliste des 4-Wort-Schlüssels aus dem ByCS-Web-Client (alle vier Spalten nutzen dieselbe Liste). " +
+				"Optional nach Spalte, Wortanfang und Wortlänge filtern, um den exakten Schlüssel ohne Tippfehler zusammenzustellen.",
+			Params: []domain.Param{
+				{Name: "spalte", Description: "Spalte 1–4 im ByCS-Dialog (alle Spalten nutzen dieselbe Liste)."},
+				{Name: "praefix", Description: "Nur Wörter, die (case-insensitiv) mit diesem Anfang beginnen.", Aliases: []string{"prefix", "wort", "suche", "q", "anfang"}},
+				{Name: "laenge", Description: "Nur Wörter mit genau dieser Zeichenanzahl.", Aliases: []string{"länge", "length", "len", "zeichen"}},
+			},
+			Handler: p.wortliste,
+		},
 	}
 }
 
@@ -772,7 +783,8 @@ func (p *Plugin) verifyRecovery(ctx context.Context, args map[string]string) (an
 	if err != nil {
 		return nil, err
 	}
-	// Nur äußere Leerzeichen entfernen: die Passphrase ist wortgenau.
+	// Äußere Leerzeichen entfernen; die Wortabstände normalisiert
+	// resolveSSSSKey (doppelte Leerzeichen/Zeilenumbrüche aus Copy & Paste).
 	input := strings.TrimSpace(firstNonEmpty(args["key"], args["passphrase"], args["recovery_key"],
 		args["schluessel"], args["recovery-key"], args["phrase"]))
 	if input == "" {

@@ -121,7 +121,7 @@ MCP-Beispiel (`tools/call`):
 | Schülerportal | `schuelerportal` | ✅ live (Login: `auth`) | `auth`, `logout`, `profil`, `stundenplan`, `hausaufgaben`, `vertretungsplan`, `unterricht`, `termine`, `news`, `screen-news`, `ausweis`, `nav`, `schule`, `changelog`, `chats`, `chat`, `chat-mitglieder`, `chat-anfrage-ziele`, `hausaufgabe`, `hausaufgaben-archiv` |
 | mebis (ByCS-Lernplattform, Moodle) | `mebis` | ✅ live (Login: `auth`) | `auth`, `logout`, `courses`, `abschnitte`, `inhalt`, `fetch` |
 | ByCS Drive (Dateicloud, OCIS) | `bycs-drive` | ✅ live (Login: `auth`) | `auth`, `logout`, `spaces`, `list`, `fetch` |
-| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Authorization Code + PKCE: `auth-browser`; Device-Code-Fallback: `auth`/`auth-poll`) | `auth-browser`, `auth-browser-complete`, `auth`, `auth-poll`, `status`, `logout`, `folders`, `rooms`, `messages`, `receive`, `send`, `download`, `verify-recovery` |
+| ByCS Messenger (Matrix) | `bycs-messenger` | ✅ live (Authorization Code + PKCE: `auth-browser`; Device-Code-Fallback: `auth`/`auth-poll`) | `auth-browser`, `auth-browser-complete`, `auth`, `auth-poll`, `status`, `logout`, `folders`, `rooms`, `messages`, `receive`, `send`, `download`, `verify-recovery`, `wortliste` |
 
 ## ByCS Messenger (Device-Code + Matrix E2EE)
 
@@ -147,6 +147,10 @@ MCP-Beispiel (`tools/call`):
 # aus dem ByCS Messenger) oder dem Recovery-Key. Verifiziert das Gerät und speichert
 # den Key-Backup-Schlüssel (verschlüsselt mit dem Pickle-Key) im Crypto-Store:
 /tmp/schoolconnect tool bycs-messenger verify-recovery --tenant 42 --key 'wort1 wort2 wort3 wort4'
+
+# Wortliste des 4-Wort-Schlüssels (alle vier Spalten nutzen dieselbe Liste):
+# nach Spalte, Wortanfang und/oder Länge filtern, um Tippfehler zu vermeiden.
+/tmp/schoolconnect tool bycs-messenger wortliste --tenant 42 --spalte 1 --praefix kaf
 ```
 
 Ein abgelaufener oder widerrufener Login ist kein manueller Sonderfall: Datenfunktionen starten automatisch einen neuen Device-Login (oder pollen einen laufenden) und geben den Login-Link als `401`-Meldung zurück. Nach der Browser-Bestätigung reicht derselbe Aufruf erneut – der Login wird dabei abgeschlossen. MAS rotiert Refresh-Tokens bei jedem Refresh; wird die Grant-Familie serverseitig widerrufen (z. B. durch Logout, ein anderes Gerät oder eine Richtlinie), ist eine erneute ByCS-SSO-Bestätigung nötig. Ein Passwort wird dafür nie gespeichert.

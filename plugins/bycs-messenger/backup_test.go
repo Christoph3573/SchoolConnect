@@ -171,6 +171,16 @@ func TestPassphraseUnlocksBackupAndDecrypts(t *testing.T) {
 	if _, kind, err := resolveSSSSKey(ctx, ts.mach, key.RecoveryKey()); err != nil || kind != keyKindRecoveryKey {
 		t.Fatalf("recovery key: kind=%q err=%v", kind, err)
 	}
+	// Copy & Paste des 4-Wort-Schlüssels erzeugt leicht doppelte Leerzeichen
+	// oder Umbrüche; die Verifikation muss trotzdem gelingen.
+	for _, variant := range []string{
+		"apfel  birne kirsche pflaume",
+		" apfel\tbirne\nkirsche  pflaume ",
+	} {
+		if _, kind, err := resolveSSSSKey(ctx, ts.mach, variant); err != nil || kind != keyKindPassphrase {
+			t.Fatalf("variant %q: kind=%q err=%v", variant, kind, err)
+		}
+	}
 	if _, err := p.unlockBackup(ctx, ts, key); err != nil {
 		t.Fatalf("unlockBackup: %v", err)
 	}
